@@ -132,13 +132,28 @@ Result: 250,000 queries → 542-13,301 queries (18x-461x reduction)
 
 **Average: 835.37ms** (±1% - very stable)
 
-#### Rust Cache Performance
+#### Rust Cache Performance (With Moka Cache)
+
+**Test Date**: December 26, 2024
+**Environment**: M1/M2 Mac (14 physical cores), 8GB RAM, macOS 15.7.2, Dragonfly Redis
+
+**Single Request Benchmark**:
 
 | Scale | Groups | Collections | Time (avg) | Pairs | Breakdown | Correctness |
 |-------|--------|-------------|------------|-------|-----------|-------------|
-| **Small** | 10 | 100 | **13ms** | 542 | 500 coll + 40 ws + 2 pf | ✓ 100% |
-| **Medium** | 100 | 1,000 | **15ms** | 1,507 | 1,403 coll + 100 ws + 4 pf | ✓ 100% |
-| **Large** | 50 | 5,000 | **38ms** | 13,301 | 12,541 coll + 748 ws + 12 pf | ✓ 100% |
+| **Small** | 10 | 100 | **17ms** | 542 | 500 coll + 40 ws + 2 pf | ✓ 100% |
+| **Medium** | 100 | 1,000 | **26ms** | 1,507 | 1,403 coll + 100 ws + 4 pf | ✓ 100% |
+| **Large** | 500 | 5,000 | **31ms** | 13,301 | 12,541 coll + 748 ws + 12 pf | ✓ 100% |
+
+**Concurrent Load (100 users, Locust)**:
+
+| Scale | Pairs | Median | P95 | Throughput | Success |
+|-------|-------|--------|-----|------------|---------|
+| **Small** | 542 | **6ms** | 190ms | 248 req/s | 100% |
+| **Medium** | 1,507 | **130ms** | 300ms | 188 req/s | 100% |
+| **Large** | 13,301 | **6ms** | 190ms | 241 req/s | 100% |
+
+**Cache**: 99.75% hit rate (Moka with LFU eviction + automatic request coalescing)
 
 **Correctness: 100%** across all benchmark runs
 - ✓ Zero false positives (all returned pairs have grants)
@@ -1085,21 +1100,3 @@ kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=false
 - ⏳ **Concurrent load testing** (next step)
 
 ---
-
-## Support
-
-- **GitHub**: Issues and PRs welcome
-- **Docs**: See [Documentation](#documentation) section
-- **Contact**: [Your team contact]
-
----
-
-## License
-
-Copyright © 2024 Smartsheet Inc. All rights reserved.
-
----
-
-**Built with**: Rust + Actix-web + Redis + Rayon
-**Tested**: 5 runs × 3 scales, 100% correctness
-**Production-ready**: Falls back gracefully, high availability

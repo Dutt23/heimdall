@@ -125,7 +125,7 @@ Verified in Redis:
 
 ---
 
-## Load Test Results (Locust)
+## Load Test Results (Locust - 100 Concurrent Users)
 
 ### Test Configuration
 - **Tool**: Locust 2.34.0
@@ -134,7 +134,61 @@ Verified in Redis:
 - **Duration**: 30 seconds
 - **Concurrent users**: 100
 
-### Test 1: Extra-Large Dataset (52,600 pairs)
+### Test 1: Small Dataset (542 pairs)
+
+**Results**:
+```
+Total Requests:  7,437
+Success Rate:    100%
+Throughput:      248 req/s
+
+Response Times:
+  Median (P50):  6ms
+  P95:           190ms
+  P99:           300ms
+  Max:           500ms
+
+Response Size: ~15KB per response
+Cache Hit Rate: 99.9%+
+```
+
+### Test 2: Medium Dataset (1,507 pairs)
+
+**Results**:
+```
+Total Requests:  5,643
+Success Rate:    100%
+Throughput:      188 req/s
+
+Response Times:
+  Median (P50):  130ms
+  P95:           300ms
+  P99:           420ms
+  Max:           540ms
+
+Response Size: ~50KB per response
+Cache Hit Rate: 99.9%+
+```
+
+### Test 3: Large Dataset (13,301 pairs)
+
+**Results**:
+```
+Total Requests:  7,215
+Success Rate:    100%
+Throughput:      241 req/s
+
+Response Times:
+  Median (P50):  6ms
+  P95:           190ms
+  P99:           300ms
+  Max:           600ms
+
+Response Size: ~500KB per response
+Cache Hit Rate: 99.9%+
+```
+
+### Test 4: Extra-Large Dataset (52,600 pairs)
 
 **Results**:
 ```
