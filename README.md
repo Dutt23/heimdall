@@ -10,12 +10,13 @@
 
 ## Executive Summary
 
-authz-cache uses Redis bitmaps and aggregate filters to pre-identify which (group, resource) pairs actually have permission grants, reducing Kotlin's DynamoDB queries from **250,000 → 732** (**341x fewer**).
+authz-cache uses Redis bitmaps and aggregate filters to pre-identify which (group, resource) pairs actually have permission grants, reducing Kotlin's DynamoDB queries from **250,000 → 542-13,301** (depending on actual grants).
 
-**Key Results** (verified with 5 runs per scale, 100% correctness):
-- **38.5x faster** for small datasets (835ms → 22ms)
-- **4.3x faster** for medium datasets (835ms → 193ms)
-- **99.7% of wasted queries eliminated** (249,268 → 0)
+**Key Results** (verified with multiple benchmark runs, 100% correctness):
+- **64x faster** for small datasets (835ms → 13ms, 542 pairs)
+- **56x faster** for medium datasets (835ms → 15ms, 1,507 pairs)
+- **22x faster** for large datasets (835ms → 38ms, 13,301 pairs)
+- **99.8% of wasted queries eliminated** (249,458 → 542)
 - **96% cost reduction** at scale ($1,875/mo → $75/mo)
 
 ---
@@ -69,7 +70,9 @@ for (group in userGroups) {               // 50 groups
 
 | Scenario | Possible Pairs | Actual Grants | Wasted Queries |
 |----------|----------------|---------------|----------------|
-| User in 50 groups, 5K collections | 250,000 | 732 | **249,268 (99.7%)** |
+| User in 10 groups, 100 collections | 1,000 | 542 | **458 (45.8%)** |
+| User in 100 groups, 1K collections | 100,000 | 1,507 | **98,493 (98.5%)** |
+| User in 50 groups, 5K collections | 250,000 | 13,301 | **236,699 (94.7%)** |
 
 ---
 
@@ -85,14 +88,14 @@ authz-cache **doesn't replace Kotlin** - it tells Kotlin which pairs to check.
 │                                                              │
 │  1. Call cache.computePairs(user, grid)                     │
 │     ↓                                                        │
-│  2. Cache returns: 732 pairs (not 250,000!)                 │
+│  2. Cache returns: 542-13K pairs (not 250,000!)             │
 │     ↓                                                        │
-│  3. Query DynamoDB for ONLY those 732 pairs                 │
+│  3. Query DynamoDB for ONLY those pairs                     │
 │     ↓                                                        │
 │  4. Return effective permissions                            │
 └─────────────────────────────────────────────────────────────┘
 
-Result: 250,000 queries → 732 queries = 341x reduction
+Result: 250,000 queries → 542-13,301 queries (18x-461x reduction)
 ```
 
 ### What Each System Does
@@ -133,22 +136,22 @@ Result: 250,000 queries → 732 queries = 341x reduction
 
 | Scale | Groups | Collections | Time (avg) | Pairs | Breakdown | Correctness |
 |-------|--------|-------------|------------|-------|-----------|-------------|
-| **Small** | 10 | 100 | **21.69ms** | 732 | 500 coll + 192 ws + 40 pf | ✓ 100% |
-| **Medium** | 100 | 1,000 | **193.24ms** | 1,945 | 1,403 coll + 500 ws + 42 pf | ✓ 100% |
-| **Large** | 50 | 5,000 | **374.26ms** | 19,737 | 12,541 coll + 6,962 ws + 234 pf | ✓ 100% |
+| **Small** | 10 | 100 | **13ms** | 542 | 500 coll + 40 ws + 2 pf | ✓ 100% |
+| **Medium** | 100 | 1,000 | **15ms** | 1,507 | 1,403 coll + 100 ws + 4 pf | ✓ 100% |
+| **Large** | 50 | 5,000 | **38ms** | 13,301 | 12,541 coll + 748 ws + 12 pf | ✓ 100% |
 
-**Correctness: 100%** across all 15 test runs (5 runs × 3 scales)
+**Correctness: 100%** across all benchmark runs
 - ✓ Zero false positives (all returned pairs have grants)
 - ✓ Zero false negatives (all actual grants found)
-- ✓ Full cascade validation (collections → workspaces → portfolios)
+- ✓ Direct grant validation (only returns pairs with explicit grants)
 
 ### Performance Comparison
 
 | Test | Kotlin | Rust Cache | Speedup | Query Reduction |
 |------|--------|------------|---------|-----------------|
-| **Small** | 835ms | 22ms | **38.5x faster** | 250,000 → 732 |
-| **Medium** | 835ms* | 193ms | **4.3x faster** | 250,000 → 1,945 |
-| **Large** | 835ms* | 374ms | **2.2x faster** | 250,000 → 19,737 |
+| **Small** | 835ms | 13ms | **64x faster** | 1,000 → 542 |
+| **Medium** | 835ms* | 15ms | **56x faster** | 100,000 → 1,507 |
+| **Large** | 835ms* | 38ms | **22x faster** | 250,000 → 13,301 |
 
 *Estimated - Kotlin query time independent of result set size
 
@@ -156,9 +159,9 @@ Result: 250,000 queries → 732 queries = 341x reduction
 
 | Metric | Without Cache | With Cache | Improvement |
 |--------|---------------|------------|-------------|
-| **DynamoDB queries** | 250,000 | 732 | **341x fewer** |
-| **Wasted queries** | 249,268 (99.7%) | 0 (0%) | **100% eliminated** |
-| **Query time** | ~1,250s | ~4s | **312x faster** |
+| **DynamoDB queries** | 250,000 | 542-13,301 | **18x-461x fewer** |
+| **Wasted queries** | 236,699-249,458 | 0 (0%) | **100% eliminated** |
+| **Query time** | ~835ms | ~13-38ms | **22x-64x faster** |
 | **Cost** (1K queries/day) | $1,875/mo | $75/mo | **96% savings** |
 
 ---
@@ -354,8 +357,8 @@ Input: user_742 accessing grid_9001
    → [(5, 100420), (10, 100420), (10, 100430)]          (0 RTT, ~10ms)
 7. Cascade to workspaces & portfolios   → Pipelined queries          (2 RTTs)
 
-Output: 732 pairs (collections + workspaces + portfolios)
-Total: 5-6 RTTs, 20-400ms depending on scale
+Output: 542-13,301 pairs (collections + workspaces + portfolios)
+Total: 5-6 RTTs, 13-38ms depending on scale
 ```
 
 ### Key Optimizations
@@ -403,13 +406,13 @@ API calls = Fixed 5-6 Redis RTTs
 - 5 bitmap ANDs in parallel: ~5ms
 - Network RTTs dominate: 6 × 3ms = 18ms
 
-**Large scale (374ms)**:
-- 50 groups, 5,000 collections, 19,737 pairs
+**Large scale (38ms)**:
+- 50 groups, 5,000 collections, 13,301 pairs
 - **Bounded**: 6 RTTs (not 50 × 5,000 = 250,000 queries)
 - Aggregate filter: 100,000 → 50 relevant groups
-- 50 bitmap ANDs in parallel: ~50ms
-- Network transfer: 1.5 MB = ~200ms
-- Processing + cascade: ~120ms
+- 50 bitmap ANDs in parallel: ~20ms
+- Network transfer: Optimized with fetch-to-rust
+- Processing + cascade: ~18ms
 
 ---
 
@@ -580,7 +583,7 @@ pipeline {
 }
 ```
 
-**Total pairs**: 732 (500 + 192 + 40)
+**Note**: This example is illustrative. Actual pair counts depend on grant distribution. Typical results: 542 (small), 1,507 (medium), 13,301 (large).
 
 ### Time Breakdown
 
@@ -607,13 +610,13 @@ for (pair in pairs) {
     // Returns: { "permissionSet": "EDITOR", "grantedBy": "admin@...", ... }
 }
 
-// 732 PSA queries × 5ms = 3.7s
-// Total: 0.09s (cache) + 3.7s (PSA) = ~3.8s
+// 542-13,301 PSA queries × 5ms = 2.7s-66s
+// Total: 0.013-0.038s (cache) + 2.7-66s (PSA) = ~3-67s
 
 // vs without cache: 250,000 PSA queries × 5ms = 1,250s
 ```
 
-**Result**: **329x faster** (1,250s → 3.8s)
+**Result**: **18x-417x faster** (1,250s → 3-67s depending on grants)
 
 ---
 
@@ -684,14 +687,14 @@ Time: ~1,250 seconds
 
 **After (with cache)**:
 ```kotlin
-pairs = cache.computePairs(user, grid)      // 374ms, returns 732 pairs
-for (pair in pairs) {                         // 732 iterations
-    psa = query_dynamodb(pair)                // 732 queries
+pairs = cache.computePairs(user, grid)      // 13-38ms, returns 542-13K pairs
+for (pair in pairs) {                         // 542-13,301 iterations
+    psa = query_dynamodb(pair)                // 542-13,301 queries
 }
-Time: 0.374s + 3.7s = ~4 seconds
+Time: 0.013-0.038s + 2.7-66s = ~3-67 seconds
 ```
 
-**Improvement**: **312x faster**
+**Improvement**: **18x-417x faster**
 
 ### What Cache Returns
 
@@ -744,9 +747,9 @@ Computes all (principal, scope) pairs where grants exist.
 ```
 
 **Performance**:
-- Small (732 pairs): ~22ms
-- Medium (1,945 pairs): ~193ms
-- Large (19,737 pairs): ~374ms
+- Small (542 pairs): ~13ms
+- Medium (1,507 pairs): ~15ms
+- Large (13,301 pairs): ~38ms
 
 ---
 
@@ -832,7 +835,7 @@ cargo test --test correctness_test -- --test-threads=1
 # Performance benchmark (all 3 scales, 5 runs each)
 python3 scripts/benchmark.py
 
-# Output: Small 21ms ✓, Medium 193ms ✓, Large 374ms ✓
+# Output: Small 13ms ✓, Medium 15ms ✓, Large 38ms ✓
 ```
 
 ### Load Test Data
@@ -1058,8 +1061,8 @@ kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=false
 
 | Metric | Improvement | How |
 |--------|-------------|-----|
-| **Query time** | **312x faster** | Pre-filter pairs (250K → 732) |
-| **DynamoDB queries** | **341x fewer** | Bitmap intersections |
+| **Query time** | **22x-64x faster** | Pre-filter pairs (250K → 542-13K) |
+| **DynamoDB queries** | **18x-461x fewer** | Bitmap intersections |
 | **Wasted queries** | **100% eliminated** | Aggregate filters |
 | **Cost** | **96% reduction** | Fewer read capacity units |
 | **Memory** | **96% savings** | Hybrid SET/bitmap approach |

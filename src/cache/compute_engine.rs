@@ -127,7 +127,20 @@ impl ComputeEngine {
             });
         }
 
-        info!("⏱ TOTAL TIME: {:?} - {} pairs returned", start.elapsed(), pairs.len());
+        // Deduplicate pairs (workspace/portfolio cascade creates duplicates)
+        let before_dedup = pairs.len();
+        pairs.sort_unstable_by(|a, b| {
+            (a.principal_id, a.scope_type, a.scope_id)
+                .cmp(&(b.principal_id, b.scope_type, b.scope_id))
+        });
+        pairs.dedup_by(|a, b| {
+            a.principal_id == b.principal_id
+                && a.scope_type == b.scope_type
+                && a.scope_id == b.scope_id
+        });
+
+        info!("⏱ TOTAL TIME: {:?} - {} pairs returned (eliminated {} duplicates)",
+              start.elapsed(), pairs.len(), before_dedup - pairs.len());
 
         Ok(pairs)
     }
@@ -179,7 +192,8 @@ impl ComputeEngine {
             validated_pairs.push((*group_id, *coll_id, "collection"));
         }
 
-        // Cascading: Collection workspaces (BATCHED + PIPELINED!)
+        // Cascading: Collection workspaces (FETCH-TO-RUST OPTIMIZED!)
+        let t_ws = std::time::Instant::now();
         let collection_ids: Vec<u32> = collection_pairs.iter().map(|(_, coll_id)| *coll_id).collect();
         let unique_collections: Vec<u32> = {
             let mut set: std::collections::HashSet<u32> = collection_ids.iter().cloned().collect();
@@ -188,37 +202,150 @@ impl ComputeEngine {
             vec
         };
 
-        let all_coll_workspace_pairs = self.find_matched_resources_set_containment_batch(
-            tenant,
-            "collection",
-            &unique_collections,
-            "workspace",
-            group_ids
-        ).await?;
+        // Get workspaces for each collection
+        let mut conn = self.pool.get().await?;
+        let mut ws_pipe = redis::pipe();
+        let mut ws_key = String::with_capacity(50);
+        for coll_id in &unique_collections {
+            ws_key.clear();
+            ws_key.push_str("set:collection2workspace:");
+            ws_key.push_str(tenant);
+            ws_key.push(':');
+            ws_key.push_str(&coll_id.to_string());
+            ws_pipe.smembers(&ws_key);
+        }
+        let ws_results: Vec<Vec<u32>> = ws_pipe.query_async(&mut *conn).await?;
 
-        for (group_id, ws_id) in &all_coll_workspace_pairs {
-            validated_pairs.push((*group_id, *ws_id, "workspace"));
+        // Build all workspace IDs we need to check
+        let mut all_workspace_ids = Vec::new();
+        for ws_ids in &ws_results {
+            for ws_id in ws_ids {
+                all_workspace_ids.push(*ws_id);
+            }
         }
 
-        // Cascading: Workspace portfolios (BATCHED + PIPELINED!)
-        let unique_workspaces: Vec<u32> = {
-            let mut set: std::collections::HashSet<u32> = all_coll_workspace_pairs.iter().map(|(_, ws_id)| *ws_id).collect();
-            let mut vec: Vec<u32> = set.drain().collect();
-            vec.sort();
-            vec
-        };
-
-        let all_portfolio_pairs = self.find_matched_resources_set_containment_batch(
-            tenant,
-            "workspace",
-            &unique_workspaces,
-            "portfolio",
-            group_ids
-        ).await?;
-
-        for (group_id, pf_id) in &all_portfolio_pairs {
-            validated_pairs.push((*group_id, *pf_id, "portfolio"));
+        if all_workspace_ids.is_empty() {
+            return Ok((direct, validated_pairs));
         }
+
+        // Get unique workspaces and chunks
+        let unique_ws: std::collections::HashSet<u32> = all_workspace_ids.iter().cloned().collect();
+        let mut ws_chunks = std::collections::HashSet::new();
+        for ws_id in &unique_ws {
+            let (chunk, _) = BitmapKeys::chunk_and_offset(*ws_id);
+            ws_chunks.insert(chunk);
+        }
+
+        // Fetch workspace bitmaps for all groups (1 RTT)
+        let mut bitmap_pipe = redis::pipe();
+        for chunk in &ws_chunks {
+            for group_id in group_ids {
+                let key = BitmapKeys::bitmap("group", "workspace", tenant, *group_id, *chunk);
+                bitmap_pipe.get(&key);
+            }
+        }
+        let ws_bitmaps: Vec<Option<Vec<u8>>> = bitmap_pipe.query_async(&mut *conn).await?;
+
+        // Build map: (group_id, chunk) → bitmap
+        let mut ws_bitmap_map = std::collections::HashMap::new();
+        let ws_chunks_vec: Vec<u32> = ws_chunks.iter().cloned().collect();
+        let mut idx = 0;
+        for chunk in &ws_chunks_vec {
+            for group_id in group_ids {
+                if let Some(bitmap) = &ws_bitmaps[idx] {
+                    ws_bitmap_map.insert((*group_id, *chunk), bitmap.clone());
+                }
+                idx += 1;
+            }
+        }
+
+        // Check in-memory (0 RTT!)
+        for ws_id in &all_workspace_ids {
+            let (chunk, offset) = BitmapKeys::chunk_and_offset(*ws_id);
+            for group_id in group_ids {
+                if let Some(bitmap) = ws_bitmap_map.get(&(*group_id, chunk)) {
+                    if check_bit(bitmap, offset) {
+                        validated_pairs.push((*group_id, *ws_id, "workspace"));
+                    }
+                }
+            }
+        }
+        info!("  ⏱ Workspace cascade (fetch-to-rust): {:?} - {} pairs", t_ws.elapsed(),
+              validated_pairs.iter().filter(|(_, _, t)| *t == "workspace").count());
+
+        // Cascading: Workspace portfolios (FETCH-TO-RUST OPTIMIZED!)
+        let t_pf = std::time::Instant::now();
+        let unique_workspaces: Vec<u32> = unique_ws.iter().cloned().collect();
+
+        // Get portfolios for each workspace
+        let mut pf_pipe = redis::pipe();
+        let mut pf_key = String::with_capacity(50);
+        for ws_id in &unique_workspaces {
+            pf_key.clear();
+            pf_key.push_str("set:workspace2portfolio:");
+            pf_key.push_str(tenant);
+            pf_key.push(':');
+            pf_key.push_str(&ws_id.to_string());
+            pf_pipe.smembers(&pf_key);
+        }
+        let pf_results: Vec<Vec<u32>> = pf_pipe.query_async(&mut *conn).await?;
+
+        // Build all portfolio IDs
+        let mut all_portfolio_ids = Vec::new();
+        for pf_ids in &pf_results {
+            for pf_id in pf_ids {
+                all_portfolio_ids.push(*pf_id);
+            }
+        }
+
+        if all_portfolio_ids.is_empty() {
+            return Ok((direct, validated_pairs));
+        }
+
+        // Get unique portfolios and chunks
+        let unique_pf: std::collections::HashSet<u32> = all_portfolio_ids.iter().cloned().collect();
+        let mut pf_chunks = std::collections::HashSet::new();
+        for pf_id in &unique_pf {
+            let (chunk, _) = BitmapKeys::chunk_and_offset(*pf_id);
+            pf_chunks.insert(chunk);
+        }
+
+        // Fetch portfolio bitmaps (1 RTT)
+        let mut pf_bitmap_pipe = redis::pipe();
+        for chunk in &pf_chunks {
+            for group_id in group_ids {
+                let key = BitmapKeys::bitmap("group", "portfolio", tenant, *group_id, *chunk);
+                pf_bitmap_pipe.get(&key);
+            }
+        }
+        let pf_bitmaps: Vec<Option<Vec<u8>>> = pf_bitmap_pipe.query_async(&mut *conn).await?;
+
+        // Build map
+        let mut pf_bitmap_map = std::collections::HashMap::new();
+        let pf_chunks_vec: Vec<u32> = pf_chunks.iter().cloned().collect();
+        let mut idx2 = 0;
+        for chunk in &pf_chunks_vec {
+            for group_id in group_ids {
+                if let Some(bitmap) = &pf_bitmaps[idx2] {
+                    pf_bitmap_map.insert((*group_id, *chunk), bitmap.clone());
+                }
+                idx2 += 1;
+            }
+        }
+
+        // Check in-memory
+        for pf_id in &all_portfolio_ids {
+            let (chunk, offset) = BitmapKeys::chunk_and_offset(*pf_id);
+            for group_id in group_ids {
+                if let Some(bitmap) = pf_bitmap_map.get(&(*group_id, chunk)) {
+                    if check_bit(bitmap, offset) {
+                        validated_pairs.push((*group_id, *pf_id, "portfolio"));
+                    }
+                }
+            }
+        }
+        info!("  ⏱ Portfolio cascade (fetch-to-rust): {:?} - {} pairs", t_pf.elapsed(),
+              validated_pairs.iter().filter(|(_, _, t)| *t == "portfolio").count());
 
         Ok((direct, validated_pairs))
     }
