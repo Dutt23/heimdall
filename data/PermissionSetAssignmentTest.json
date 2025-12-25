@@ -1,0 +1,11 @@
+[
+  {"ResourceSRN": "api-test:group.1", "SubjectSRN+PermissionSetID": "api-test:user.100+member", "SubjectSRN": "api-test:user.100", "PermissionSetID": "member"},
+  {"ResourceSRN": "api-test:group.2", "SubjectSRN+PermissionSetID": "api-test:user.100+member", "SubjectSRN": "api-test:user.100", "PermissionSetID": "member"},
+  {"ResourceSRN": "api-test:group.3", "SubjectSRN+PermissionSetID": "api-test:user.100+member", "SubjectSRN": "api-test:user.100", "PermissionSetID": "member"},
+  {"ResourceSRN": "api-test:collection.10000", "SubjectSRN+PermissionSetID": "api-test:group.1+admin", "SubjectSRN": "api-test:group.1", "PermissionSetID": "admin"},
+  {"ResourceSRN": "api-test:collection.10000", "SubjectSRN+PermissionSetID": "api-test:group.2+admin", "SubjectSRN": "api-test:group.2", "PermissionSetID": "admin"},
+  {"ResourceSRN": "api-test:collection.10010", "SubjectSRN+PermissionSetID": "api-test:group.1+admin", "SubjectSRN": "api-test:group.1", "PermissionSetID": "admin"},
+  {"ResourceSRN": "api-test:collection.10010", "SubjectSRN+PermissionSetID": "api-test:group.2+admin", "SubjectSRN": "api-test:group.2", "PermissionSetID": "admin"},
+  {"ResourceSRN": "api-test:collection.10020", "SubjectSRN+PermissionSetID": "api-test:group.1+admin", "SubjectSRN": "api-test:group.1", "PermissionSetID": "admin"},
+  {"ResourceSRN": "api-test:collection.10020", "SubjectSRN+PermissionSetID": "api-test:group.2+admin", "SubjectSRN": "api-test:group.2", "PermissionSetID": "admin"}
+]

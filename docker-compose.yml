@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    container_name: authz-dragonfly
+    ports:
+      - "6379:6379"
+    volumes:
+      - dragonfly-data:/data
+    command: >
+      --logtostderr
+      --proactor_threads=4
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  authz-cache:
+    build: .
+    container_name: authz-cache
+    ports:
+      - "8080:8080"
+    environment:
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=8080
+      - REDIS_URL=redis://dragonfly:6379
+      - REDIS_MAX_MEMORY_MB=4096
+      - REDIS_EVICTION_POLICY=allkeys-lfu
+      - REDIS_LFU_LOG_FACTOR=10
+      - REDIS_LFU_DECAY_TIME=1
+      - AUTHZ_SERVICE_URL=http://host.docker.internal:8081
+      - CACHE_TTL_SECONDS=300
+      - RUST_LOG=info,authz_cache=debug
+    depends_on:
+      dragonfly:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  dragonfly-data:

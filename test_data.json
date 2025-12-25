@@ -1,0 +1,38 @@
+{
+  "small": {
+    "description": "Small: 3 groups, 50 collections",
+    "tenant_id": "api-test",
+    "user_id": 100,
+    "user_srn": "api-test:user.100",
+    "grid_id": 500,
+    "grid_srn": "api-test:grid.500",
+    "num_user_groups": 3,
+    "num_collections": 50,
+    "expected_min_pairs": 10,
+    "expected_max_pairs": 100
+  },
+  "medium": {
+    "description": "Medium: 10 groups, 1000 collections",
+    "tenant_id": "api-test",
+    "user_id": 200,
+    "user_srn": "api-test:user.200",
+    "grid_id": 1000,
+    "grid_srn": "api-test:grid.1000",
+    "num_user_groups": 10,
+    "num_collections": 1000,
+    "expected_min_pairs": 500,
+    "expected_max_pairs": 2000
+  },
+  "large": {
+    "description": "Large: 50 groups, 5000 collections",
+    "tenant_id": "api-test",
+    "user_id": 300,
+    "user_srn": "api-test:user.300",
+    "grid_id": 2000,
+    "grid_srn": "api-test:grid.2000",
+    "num_user_groups": 50,
+    "num_collections": 5000,
+    "expected_min_pairs": 5000,
+    "expected_max_pairs": 50000
+  }
+}

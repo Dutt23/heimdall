@@ -1,0 +1,12 @@
+[
+  {"resourceSrn": "user.100", "tenantId": "api-test", "resourceId": "100", "srnNamespace": "user", "deletedStatus": "active"},
+  {"resourceSrn": "group.1", "tenantId": "api-test", "resourceId": "1", "srnNamespace": "group", "deletedStatus": "active"},
+  {"resourceSrn": "group.2", "tenantId": "api-test", "resourceId": "2", "srnNamespace": "group", "deletedStatus": "active"},
+  {"resourceSrn": "group.3", "tenantId": "api-test", "resourceId": "3", "srnNamespace": "group", "deletedStatus": "active"},
+  {"resourceSrn": "grid.500", "tenantId": "api-test", "resourceId": "500", "srnNamespace": "grid", "deletedStatus": "active"},
+  {"resourceSrn": "collection.10000", "tenantId": "api-test", "resourceId": "10000", "srnNamespace": "collection", "deletedStatus": "active"},
+  {"resourceSrn": "collection.10010", "tenantId": "api-test", "resourceId": "10010", "srnNamespace": "collection", "deletedStatus": "active"},
+  {"resourceSrn": "collection.10020", "tenantId": "api-test", "resourceId": "10020", "srnNamespace": "collection", "deletedStatus": "active"},
+  {"resourceSrn": "collection.10030", "tenantId": "api-test", "resourceId": "10030", "srnNamespace": "collection", "deletedStatus": "active"},
+  {"resourceSrn": "collection.10040", "tenantId": "api-test", "resourceId": "10040", "srnNamespace": "collection", "deletedStatus": "active"}
+]
