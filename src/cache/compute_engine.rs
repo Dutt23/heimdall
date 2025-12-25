@@ -99,7 +99,9 @@ impl ComputeEngine {
               step2_start.elapsed(), direct_scopes.len(), validated_transitive_pairs.len());
 
         // Step 3: Build pairs
-        let mut pairs = Vec::new();
+        // Optimize: Pre-allocate with estimated capacity
+        let estimated_pairs = validated_transitive_pairs.len() + direct_scopes.len() * principal_entities.len();
+        let mut pairs = Vec::with_capacity(estimated_pairs);
 
         // Direct pairs (is_transitive = false) - still need to check these (small number)
         for principal in &principal_entities {
@@ -156,8 +158,9 @@ impl ComputeEngine {
         group_ids: &[u32],
     ) -> Result<(Vec<Entity>, Vec<(u32, u32, &'static str)>)> {
         let expand_start = std::time::Instant::now();
-        let mut direct = Vec::new();
-        let mut validated_pairs = Vec::new();
+        // Optimize: Pre-allocate with estimated capacity
+        let mut direct = Vec::with_capacity(50);  // Typically small
+        let mut validated_pairs = Vec::with_capacity(10000);  // Typically large
 
         // Direct: Grid's workspace (still need to check these - small number)
         let t1 = std::time::Instant::now();
@@ -660,16 +663,13 @@ impl ComputeEngine {
 
         // Build list of (chunk, group) combinations to check
         let t_filter = std::time::Instant::now();
-        let mut operations = Vec::new();
+        // Optimize: Pre-allocate with estimated capacity
+        let estimated_capacity = resource_chunks.len() * group_ids.len().min(10);
+        let mut operations = Vec::with_capacity(estimated_capacity);
         for (i, chunk) in resource_chunks.iter().enumerate() {
             let relevant_groups = &agg_results[i];
-            let groups_to_check: Vec<u32> = relevant_groups
-                .iter()
-                .filter(|gid| group_ids.contains(gid))
-                .cloned()
-                .collect();
-
-            for group_id in groups_to_check {
+            // Optimize: Use references, avoid cloning u32s
+            for &group_id in relevant_groups.iter().filter(|&&gid| group_ids.contains(&gid)) {
                 operations.push((*chunk, group_id));
             }
         }
@@ -684,7 +684,8 @@ impl ComputeEngine {
 
         // Step 2: Fetch all bitmaps via wrapper (deduped, cached, in-flight coalescing)
         let t_keys = std::time::Instant::now();
-        let mut keys = Vec::new();
+        // Optimize: Pre-allocate exact capacity
+        let mut keys = Vec::with_capacity(resource_chunks.len() + operations.len());
 
         // Collect resource bitmap keys
         for chunk in &resource_chunks {
@@ -708,9 +709,14 @@ impl ComputeEngine {
 
         // Reconstruct as Vec in original order
         let t_reconstruct = std::time::Instant::now();
-        let bitmaps: Vec<Vec<u8>> = keys.iter()
-            .map(|k| bitmap_map.get(k).unwrap().clone())
+        let bitmaps: Result<Vec<std::sync::Arc<[u8]>>> = keys.iter()
+            .map(|k| {
+                bitmap_map.get(k)
+                    .ok_or_else(|| anyhow::anyhow!("Missing bitmap for key: {}", k))
+                    .map(|v| v.clone())
+            })
             .collect();
+        let bitmaps = bitmaps?;
         debug!("reconstruct={:?}", t_reconstruct.elapsed());
 
         // Step 3: Process in Rust - use spawn_blocking for CPU-intensive work

@@ -25,8 +25,9 @@ struct CachedValue<T> {
 }
 
 /// In-flight request tracking
-type InFlightMap = Arc<RwLock<HashMap<String, Arc<Mutex<Option<Vec<u8>>>>>>>;
-type CacheMap = Arc<RwLock<HashMap<String, CachedValue<Vec<u8>>>>>;
+/// Optimize: Use Arc<[u8]> to avoid cloning bitmap data
+type InFlightMap = Arc<RwLock<HashMap<String, Arc<Mutex<Option<Arc<[u8]>>>>>>>;
+type CacheMap = Arc<RwLock<HashMap<String, CachedValue<Arc<[u8]>>>>>;
 
 pub struct RedisWrapper {
     pool: Pool,
@@ -51,14 +52,14 @@ impl RedisWrapper {
     /// 1. Check cache (if fresh, return immediately)
     /// 2. Check if request in-flight (if yes, await that request)
     /// 3. If not in-flight, fetch from Redis, cache result, notify waiters
-    pub async fn get_bitmap(&self, key: &str) -> Result<Vec<u8>> {
+    pub async fn get_bitmap(&self, key: &str) -> Result<Arc<[u8]>> {
         // Step 1: Check cache
         {
             let cache = self.cache.read().await;
             if let Some(cached) = cache.get(key) {
                 if cached.inserted_at.elapsed() < self.cache_ttl {
                     info!("Cache HIT: {}", key);
-                    return Ok(cached.data.clone());
+                    return Ok(Arc::clone(&cached.data));  // Cheap Arc clone!
                 }
             }
         }
@@ -89,14 +90,14 @@ impl RedisWrapper {
         // Check if data was fetched by another request while we waited
         if let Some(data) = guard.as_ref() {
             info!("Data ready (fetched by another request): {}", key);
-            return Ok(data.clone());
+            return Ok(Arc::clone(data));  // Cheap Arc clone!
         }
 
         // We're the first request - fetch from Redis
         let data = self.fetch_from_redis(key).await?;
 
         // Store in guard for waiting requests
-        *guard = Some(data.clone());
+        *guard = Some(Arc::clone(&data));
 
         // Remove from in-flight
         {
@@ -110,7 +111,7 @@ impl RedisWrapper {
             cache.insert(
                 key.to_string(),
                 CachedValue {
-                    data: data.clone(),
+                    data: Arc::clone(&data),
                     inserted_at: Instant::now(),
                 },
             );
@@ -122,16 +123,16 @@ impl RedisWrapper {
     }
 
     /// Fetch from Redis (internal)
-    async fn fetch_from_redis(&self, key: &str) -> Result<Vec<u8>> {
+    async fn fetch_from_redis(&self, key: &str) -> Result<Arc<[u8]>> {
         let mut conn = self.pool.get().await?;
         let data: Vec<u8> = conn.get(key).await?;
-        Ok(data)
+        Ok(Arc::from(data.into_boxed_slice()))  // Convert Vec -> Arc<[u8]>
     }
 
     /// Get multiple bitmaps (pipelined, with deduplication and in-flight coalescing)
     ///
     /// Deduplicates keys, checks cache, awaits in-flight requests, fetches missing
-    pub async fn get_bitmaps(&self, keys: &[String]) -> Result<HashMap<String, Vec<u8>>> {
+    pub async fn get_bitmaps(&self, keys: &[String]) -> Result<HashMap<String, Arc<[u8]>>> {
         // Step 1: Deduplicate keys
         let unique_keys: Vec<String> = {
             let mut seen = std::collections::HashSet::new();
@@ -154,7 +155,7 @@ impl RedisWrapper {
                 if let Some(cached) = cache.get(key) {
                     if cached.inserted_at.elapsed() < self.cache_ttl {
                         info!("Cache HIT: {}", key);
-                        results.insert(key.clone(), cached.data.clone());
+                        results.insert(key.clone(), Arc::clone(&cached.data));  // Cheap Arc clone!
                         continue;
                     }
                 }
@@ -175,7 +176,7 @@ impl RedisWrapper {
             let guard = lock.lock().await;
             if let Some(data) = guard.as_ref() {
                 info!("Got data from in-flight request: {}", key);
-                results.insert(key.clone(), data.clone());
+                results.insert(key.clone(), Arc::clone(data));  // Cheap Arc clone!
             } else {
                 // Request failed or cleared, need to fetch
                 to_fetch.push(key);
@@ -190,7 +191,7 @@ impl RedisWrapper {
             results.len(), await_count, to_fetch.len());
 
         // Step 4: Register in-flight for keys we're about to fetch
-        let locks: Vec<(String, Arc<Mutex<Option<Vec<u8>>>>)> = {
+        let locks: Vec<(String, Arc<Mutex<Option<Arc<[u8]>>>>)> = {
             let mut in_flight = self.in_flight.write().await;
             to_fetch
                 .iter()
@@ -218,24 +219,27 @@ impl RedisWrapper {
             let mut in_flight = self.in_flight.write().await;
 
             for ((key, lock), data) in locks.iter().zip(fetched) {
+                // Convert Vec<u8> -> Arc<[u8]>
+                let arc_data = Arc::from(data.into_boxed_slice());
+
                 // Store in cache
                 cache.insert(
                     key.clone(),
                     CachedValue {
-                        data: data.clone(),
+                        data: Arc::clone(&arc_data),
                         inserted_at: Instant::now(),
                     },
                 );
 
                 // Notify waiters (store in lock)
                 let mut guard = lock.lock().await;
-                *guard = Some(data.clone());
+                *guard = Some(Arc::clone(&arc_data));
 
                 // Remove from in-flight
                 in_flight.remove(key);
 
                 // Add to results
-                results.insert(key.clone(), data);
+                results.insert(key.clone(), arc_data);
             }
         }
 
