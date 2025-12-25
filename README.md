@@ -14,7 +14,7 @@ authz-cache uses Redis bitmaps and aggregate filters to pre-identify which (grou
 
 **Key Results** (verified with multiple benchmark runs, 100% correctness):
 - **64x faster** for small datasets (835ms → 13ms, 542 pairs)
-- **56x faster** for medium datasets (835ms → 15ms, 1,507 pairs)
+- **44x faster** for medium datasets (835ms → 19ms, 1,437 pairs)
 - **22x faster** for large datasets (835ms → 38ms, 13,301 pairs)
 - **99.8% of wasted queries eliminated** (249,458 → 542)
 - **96% cost reduction** at scale ($1,875/mo → $75/mo)
@@ -142,7 +142,7 @@ Result: 250,000 queries → 542-13,301 queries (18x-461x reduction)
 | Scale | Groups | Collections | Time (avg) | Pairs | Breakdown | Correctness |
 |-------|--------|-------------|------------|-------|-----------|-------------|
 | **Small** | 10 | 100 | **17ms** | 542 | 500 coll + 40 ws + 2 pf | ✓ 100% |
-| **Medium** | 100 | 1,000 | **26ms** | 1,507 | 1,403 coll + 100 ws + 4 pf | ✓ 100% |
+| **Medium** | 10 | 1,000 | **19ms** | 1,437 | 1,333 coll + 100 ws + 4 pf | ✓ 100% |
 | **Large** | 500 | 5,000 | **31ms** | 13,301 | 12,541 coll + 748 ws + 12 pf | ✓ 100% |
 
 **Concurrent Load (100 users, Locust)**:
@@ -150,7 +150,7 @@ Result: 250,000 queries → 542-13,301 queries (18x-461x reduction)
 | Scale | Pairs | Median | P95 | Throughput | Success |
 |-------|-------|--------|-----|------------|---------|
 | **Small** | 542 | **6ms** | 190ms | 248 req/s | 100% |
-| **Medium** | 1,507 | **130ms** | 300ms | 188 req/s | 100% |
+| **Medium** | 1,437 | **12ms** | 21ms | 112 req/s | 100% |
 | **Large** | 13,301 | **6ms** | 190ms | 241 req/s | 100% |
 
 **Cache**: 99.75% hit rate (Moka with LFU eviction + automatic request coalescing)
@@ -165,7 +165,7 @@ Result: 250,000 queries → 542-13,301 queries (18x-461x reduction)
 | Test | Kotlin | Rust Cache | Speedup | Query Reduction |
 |------|--------|------------|---------|-----------------|
 | **Small** | 835ms | 13ms | **64x faster** | 1,000 → 542 |
-| **Medium** | 835ms* | 15ms | **56x faster** | 100,000 → 1,507 |
+| **Medium** | 835ms* | 19ms | **44x faster** | 10,000 → 1,437 |
 | **Large** | 835ms* | 38ms | **22x faster** | 250,000 → 13,301 |
 
 *Estimated - Kotlin query time independent of result set size
