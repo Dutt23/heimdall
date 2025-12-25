@@ -1,5 +1,4 @@
 use crate::api::AppState;
-use crate::cache::BitmapStore;
 use axum::{extract::State, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 

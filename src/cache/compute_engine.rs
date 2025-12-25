@@ -157,7 +157,7 @@ impl ComputeEngine {
         grid_id: u32,
         group_ids: &[u32],
     ) -> Result<(Vec<Entity>, Vec<(u32, u32, &'static str)>)> {
-        let expand_start = std::time::Instant::now();
+        let _expand_start = std::time::Instant::now();
         // Optimize: Pre-allocate with estimated capacity
         let mut direct = Vec::with_capacity(50);  // Typically small
         let mut validated_pairs = Vec::with_capacity(10000);  // Typically large
@@ -719,30 +719,39 @@ impl ComputeEngine {
         let bitmaps = bitmaps?;
         debug!("reconstruct={:?}", t_reconstruct.elapsed());
 
+        // CRITICAL: Release connection NOW before CPU work!
+        // Connection was only needed for Redis queries, not CPU processing
+        drop(conn);
+
         // Step 3: Process in Rust - use spawn_blocking for CPU-intensive work
         // This moves bitmap processing to a thread pool, doesn't block async runtime
         let t_spawn = std::time::Instant::now();
-        let resource_chunks_clone = resource_chunks.clone();
-        let operations_clone = operations.clone();
+
+        // OPTIMIZATION: Build chunk index HashMap to avoid O(n) linear searches
+        let chunk_to_idx: std::collections::HashMap<u32, usize> = resource_chunks
+            .iter()
+            .enumerate()
+            .map(|(idx, chunk)| (*chunk, idx))
+            .collect();
+
+        // OPTIMIZATION: Move instead of clone (we don't need these after)
+        let resource_bitmaps_count = resource_chunks.len();
 
         let all_pairs = tokio::task::spawn_blocking(move || {
             let blocking_start = std::time::Instant::now();
             use rayon::prelude::*;
 
-            let resource_bitmaps_count = resource_chunks_clone.len();
-
             // Process all operations in PARALLEL using rayon thread pool
             let t_rayon = std::time::Instant::now();
-            let pairs: Vec<(u32, u32)> = operations_clone
+            let pairs: Vec<(u32, u32)> = operations
                 .par_iter()
                 .enumerate()
                 .flat_map(|(op_idx, (chunk, group_id))| {
-                    // Find the resource bitmap for this chunk
-                    let resource_bitmap_idx = resource_chunks_clone
-                        .iter()
-                        .position(|c| c == chunk)
-                        .unwrap();
-                    let resource_bitmap = &bitmaps[resource_bitmap_idx];
+                    // OPTIMIZED: O(1) HashMap lookup instead of O(n) linear search
+                    let resource_bitmap_idx = chunk_to_idx
+                        .get(chunk)
+                        .expect("Chunk must exist in index");
+                    let resource_bitmap = &bitmaps[*resource_bitmap_idx];
                     let group_bitmap = &bitmaps[resource_bitmaps_count + op_idx];
 
                     // Bitwise AND in Rust (native CPU operation, ~5 microseconds)

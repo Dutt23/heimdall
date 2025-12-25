@@ -322,7 +322,7 @@ mod tests {
         // All should return same data
         assert_eq!(results.len(), 10);
         for result in &results {
-            assert_eq!(result, &test_data);
+            assert_eq!(&**result, &test_data[..]);
         }
 
         // Only 1 Redis fetch should have happened (others coalesced)
@@ -342,17 +342,17 @@ mod tests {
 
         // First fetch (cache miss)
         let result1 = wrapper.get_bitmap(test_key).await.unwrap();
-        assert_eq!(result1, test_data);
+        assert_eq!(&*result1, &test_data[..]);
 
         // Second fetch (cache hit)
         let result2 = wrapper.get_bitmap(test_key).await.unwrap();
-        assert_eq!(result2, test_data);
+        assert_eq!(&*result2, &test_data[..]);
 
         // Wait for TTL to expire
         tokio::time::sleep(Duration::from_secs(6)).await;
 
         // Third fetch (cache expired, should fetch again)
         let result3 = wrapper.get_bitmap(test_key).await.unwrap();
-        assert_eq!(result3, test_data);
+        assert_eq!(&*result3, &test_data[..]);
     }
 }

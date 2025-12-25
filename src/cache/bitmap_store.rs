@@ -1,6 +1,5 @@
 use anyhow::Result;
 use deadpool_redis::Pool;
-use redis::AsyncCommands;
 use tracing::info;
 
 use super::keys::BitmapKeys;
@@ -54,7 +53,7 @@ impl BitmapStore {
 
         handler.queue_add(&mut pipe, &ctx);
 
-        pipe.query_async(&mut *conn).await?;
+        pipe.query_async::<_, ()>(&mut *conn).await?;
 
         info!("Added: {} → {}", subject_srn, resource_srn);
 
@@ -117,7 +116,7 @@ impl BitmapStore {
         }
 
         // Execute entire pipeline at once
-        pipe.query_async(&mut *conn).await?;
+        pipe.query_async::<_, ()>(&mut *conn).await?;
 
         info!("Batch added {} relationships", relationships.len());
 
@@ -162,7 +161,7 @@ impl BitmapStore {
 
         handler.queue_remove(&mut pipe, &ctx);
 
-        pipe.query_async(&mut *conn).await?;
+        pipe.query_async::<_, ()>(&mut *conn).await?;
 
         Ok(())
     }
