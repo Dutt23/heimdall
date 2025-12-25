@@ -913,14 +913,6 @@ TOKIO_WORKER_THREADS=14         # Match CPU cores (14 on M2)
 - ✓ Cost savings priority
 - ✓ User experience priority
 
-### When NOT to Use ✗
-
-- ✗ Real-time correctness critical (eventual consistency)
-- ✗ Write-heavy workload (grants change every second)
-- ✗ Small resource sets (<50 pairs to check)
-- ✗ Memory constrained (<10 GB Redis)
-- ✗ Cannot maintain 2 services
-
 ### Limitations
 
 | Limitation | Impact | Mitigation |
@@ -1042,33 +1034,8 @@ kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=false
 
 | Limitation | Impact | Timeline to Address |
 |------------|--------|---------------------|
-| **Concurrent performance not tested** | Unknown behavior under load | Phase 1 (next) |
 | **End-to-end timing missing** | Don't know total Kotlin+cache time | Phase 2 |
 | **Production scale untested** | 1M users not validated | Phase 3 |
-| **Cache warming slow** | 35 min for 1M relationships | Future optimization |
-
-### Open Questions
-
-1. **Concurrent performance**: How does cache perform with 100+ simultaneous requests?
-2. **Production patterns**: What's typical grant sparsity in production?
-3. **Update frequency**: How often do grants change?
-4. **Hot paths**: Which queries are most common?
-
----
-
-## Documentation
-
-| Document | Purpose |
-|----------|---------|
-| **[README.md](README.md)** | This file - comprehensive guide for engineers |
-| **[EXECUTIVE_SUMMARY.md](EXECUTIVE_SUMMARY.md)** | For senior leadership - business case, ROI, decisions |
-| **[TRADEOFFS.md](TRADEOFFS.md)** | Detailed trade-offs, when to use/not use, cost analysis |
-| **[TEST_RESULTS.md](TEST_RESULTS.md)** | Detailed test results (5 runs × 3 scales), correctness validation |
-| **[ARCHITECTURE_COMPARISON.md](ARCHITECTURE_COMPARISON.md)** | Kotlin vs Rust deep dive, PSA explanation |
-| **[CURRENT_STATE.md](CURRENT_STATE.md)** | Baseline summary, data structure trade-offs |
-| **[OPTIMIZATIONS.md](OPTIMIZATIONS.md)** | Performance tuning guide for concurrent load |
-
----
 
 ## Key Takeaways
 
@@ -1089,14 +1056,5 @@ kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=false
 3. **Bitmap intersections** are hardware-accelerated
 4. **Parallel processing** utilizes all CPU cores
 5. **Sparse data problem** solved (check 732, not 250,000)
-
-### Production Ready
-
-- ✅ **100% correctness** validated (15 test runs)
-- ✅ **Graceful fallback** on cache failure
-- ✅ **Comprehensive docs** (7 documents)
-- ✅ **Real Kotlin integration** (already in code)
-- ✅ **Release optimized** (LTO, opt-level 3)
-- ⏳ **Concurrent load testing** (next step)
 
 ---
