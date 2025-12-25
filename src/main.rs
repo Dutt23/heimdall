@@ -6,7 +6,7 @@ use authz_cache::{
 use axum::{routing::{get, post}, Router};
 use deadpool_redis::{Config as RedisConfig, Runtime};
 use std::sync::Arc;
-use tower_http::trace::TraceLayer;
+use tower_http::{trace::TraceLayer, compression::CompressionLayer};
 use tracing::info;
 
 #[tokio::main]
@@ -43,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/bitmap/add-batch", post(add_bitmap_batch))
         .route("/compute-pairs", post(compute_pairs))
         .with_state(state)
+        .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http());
 
     let addr = format!("{}:{}", config.server.host, config.server.port);

@@ -1,139 +1,74 @@
-/// RedisWrapper: Request coalescing and short-lived caching layer
+/// RedisWrapper: Request coalescing and caching using Moka
 ///
-/// Problem: 10 concurrent requests for same bitmap cause 10 Redis calls
-/// Solution: Deduplicate in-flight requests, cache results briefly
-///
-/// Architecture:
-/// - First request: Fetches from Redis
-/// - Concurrent requests: Await first request's result
-/// - All requests: Share fetched data
-/// - Cache: 5-10 second TTL prevents stale data
+/// Moka provides:
+/// - Automatic request coalescing (concurrent requests for same key share result)
+/// - TTL-based expiration
+/// - LFU eviction policy
+/// - Thread-safe concurrent access
 
 use anyhow::Result;
 use deadpool_redis::Pool;
+use moka::future::Cache;
 use redis::AsyncCommands;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use std::time::Duration;
 use tracing::info;
-
-/// Cached value with insertion time
-struct CachedValue<T> {
-    data: T,
-    inserted_at: Instant,
-}
-
-/// In-flight request tracking
-/// Optimize: Use Arc<[u8]> to avoid cloning bitmap data
-type InFlightMap = Arc<RwLock<HashMap<String, Arc<Mutex<Option<Arc<[u8]>>>>>>>;
-type CacheMap = Arc<RwLock<HashMap<String, CachedValue<Arc<[u8]>>>>>;
 
 pub struct RedisWrapper {
     pool: Pool,
-    in_flight: InFlightMap,
-    cache: CacheMap,
-    cache_ttl: Duration,
+    cache: Cache<String, Arc<[u8]>>,
 }
 
 impl RedisWrapper {
     pub fn new(pool: Pool, cache_ttl_secs: u64) -> Self {
-        Self {
-            pool,
-            in_flight: Arc::new(RwLock::new(HashMap::new())),
-            cache: Arc::new(RwLock::new(HashMap::new())),
-            cache_ttl: Duration::from_secs(cache_ttl_secs),
-        }
+        let cache = Cache::builder()
+            .max_capacity(10_000)  // Limit to 10K entries
+            .time_to_live(Duration::from_secs(cache_ttl_secs))
+            .build();
+
+        info!("RedisWrapper initialized with Moka cache (TTL={}s, max=10K entries)", cache_ttl_secs);
+
+        Self { pool, cache }
     }
 
-    /// Get bitmap with request coalescing and caching
+    /// Get bitmap with automatic caching and request coalescing
     ///
-    /// Flow:
-    /// 1. Check cache (if fresh, return immediately)
-    /// 2. Check if request in-flight (if yes, await that request)
-    /// 3. If not in-flight, fetch from Redis, cache result, notify waiters
+    /// Moka automatically:
+    /// - Caches the result
+    /// - Coalesces concurrent requests for same key
+    /// - Expires after TTL
     pub async fn get_bitmap(&self, key: &str) -> Result<Arc<[u8]>> {
-        // Step 1: Check cache
-        {
-            let cache = self.cache.read().await;
-            if let Some(cached) = cache.get(key) {
-                if cached.inserted_at.elapsed() < self.cache_ttl {
-                    info!("Cache HIT: {}", key);
-                    return Ok(Arc::clone(&cached.data));  // Cheap Arc clone!
-                }
-            }
-        }
+        let key_owned = key.to_string();
 
-        // Step 2: Check if request is in-flight
-        let lock = {
-            let mut in_flight = self.in_flight.write().await;
+        // Moka's try_get_with handles everything:
+        // - If cached, returns immediately
+        // - If concurrent request in-flight, waits for it
+        // - Otherwise, executes the fetch function
+        let result = self.cache
+            .try_get_with(key_owned.clone(), async {
+                info!("Cache MISS - fetching: {}", key_owned);
+                self.fetch_from_redis(&key_owned).await
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("Cache error: {}", e))?;
 
-            match in_flight.get(key) {
-                Some(existing_lock) => {
-                    // Request already in-flight, await it
-                    info!("Request IN-FLIGHT (awaiting): {}", key);
-                    existing_lock.clone()
-                }
-                None => {
-                    // No in-flight request, create one
-                    info!("Request NEW (fetching): {}", key);
-                    let lock = Arc::new(Mutex::new(None));
-                    in_flight.insert(key.to_string(), lock.clone());
-                    lock
-                }
-            }
-        };
-
-        // Step 3: Acquire lock (first request fetches, others wait)
-        let mut guard = lock.lock().await;
-
-        // Check if data was fetched by another request while we waited
-        if let Some(data) = guard.as_ref() {
-            info!("Data ready (fetched by another request): {}", key);
-            return Ok(Arc::clone(data));  // Cheap Arc clone!
-        }
-
-        // We're the first request - fetch from Redis
-        let data = self.fetch_from_redis(key).await?;
-
-        // Store in guard for waiting requests
-        *guard = Some(Arc::clone(&data));
-
-        // Remove from in-flight
-        {
-            let mut in_flight = self.in_flight.write().await;
-            in_flight.remove(key);
-        }
-
-        // Store in cache
-        {
-            let mut cache = self.cache.write().await;
-            cache.insert(
-                key.to_string(),
-                CachedValue {
-                    data: Arc::clone(&data),
-                    inserted_at: Instant::now(),
-                },
-            );
-        }
-
-        info!("Fetched and cached: {} ({} bytes)", key, data.len());
-
-        Ok(data)
+        Ok(result)
     }
 
     /// Fetch from Redis (internal)
     async fn fetch_from_redis(&self, key: &str) -> Result<Arc<[u8]>> {
         let mut conn = self.pool.get().await?;
         let data: Vec<u8> = conn.get(key).await?;
-        Ok(Arc::from(data.into_boxed_slice()))  // Convert Vec -> Arc<[u8]>
+        Ok(Arc::from(data.into_boxed_slice()))
     }
 
-    /// Get multiple bitmaps (pipelined, with deduplication and in-flight coalescing)
-    ///
-    /// Deduplicates keys, checks cache, awaits in-flight requests, fetches missing
+    /// Get multiple bitmaps (with caching and deduplication)
+    /// Fetches all keys in PARALLEL for maximum performance
     pub async fn get_bitmaps(&self, keys: &[String]) -> Result<HashMap<String, Arc<[u8]>>> {
-        // Step 1: Deduplicate keys
+        use futures::future::join_all;
+
+        // Deduplicate keys
         let unique_keys: Vec<String> = {
             let mut seen = std::collections::HashSet::new();
             keys.iter().filter(|k| seen.insert(*k)).cloned().collect()
@@ -141,141 +76,54 @@ impl RedisWrapper {
 
         info!("get_bitmaps: {} keys ({} unique)", keys.len(), unique_keys.len());
 
+        // Fetch ALL keys in PARALLEL (Moka handles deduplication per key)
+        let futures: Vec<_> = unique_keys
+            .iter()
+            .map(|key| {
+                let key_clone = key.clone();
+                async move {
+                    let result = self.get_bitmap(&key_clone).await;
+                    (key_clone, result)
+                }
+            })
+            .collect();
+
+        let fetch_results = join_all(futures).await;
+
+        // Collect results
         let mut results = HashMap::new();
-        let mut to_fetch = Vec::new();
-        let mut to_await = Vec::new();
-
-        // Step 2: Check cache and identify in-flight requests
-        {
-            let cache = self.cache.read().await;
-            let in_flight = self.in_flight.read().await;
-
-            for key in &unique_keys {
-                // Check cache first
-                if let Some(cached) = cache.get(key) {
-                    if cached.inserted_at.elapsed() < self.cache_ttl {
-                        info!("Cache HIT: {}", key);
-                        results.insert(key.clone(), Arc::clone(&cached.data));  // Cheap Arc clone!
-                        continue;
-                    }
-                }
-
-                // Check if in-flight
-                if let Some(lock) = in_flight.get(key) {
-                    info!("Request IN-FLIGHT (will await): {}", key);
-                    to_await.push((key.clone(), lock.clone()));
-                } else {
-                    to_fetch.push(key.clone());
-                }
-            }
+        for (key, result) in fetch_results {
+            results.insert(key, result?);
         }
-
-        // Step 3: Await in-flight requests
-        let await_count = to_await.len();
-        for (key, lock) in to_await {
-            let guard = lock.lock().await;
-            if let Some(data) = guard.as_ref() {
-                info!("Got data from in-flight request: {}", key);
-                results.insert(key.clone(), Arc::clone(data));  // Cheap Arc clone!
-            } else {
-                // Request failed or cleared, need to fetch
-                to_fetch.push(key);
-            }
-        }
-
-        if to_fetch.is_empty() {
-            info!("All {} keys resolved (cache + in-flight)", unique_keys.len());
-            return Ok(results);
-        }
-        info!("Cache hits: {}, in-flight: {}, fetching: {}",
-            results.len(), await_count, to_fetch.len());
-
-        // Step 4: Register in-flight for keys we're about to fetch
-        let locks: Vec<(String, Arc<Mutex<Option<Arc<[u8]>>>>)> = {
-            let mut in_flight = self.in_flight.write().await;
-            to_fetch
-                .iter()
-                .map(|key| {
-                    let lock = Arc::new(Mutex::new(None));
-                    in_flight.insert(key.clone(), lock.clone());
-                    (key.clone(), lock)
-                })
-                .collect()
-        };
-
-        // Step 5: Fetch missing keys (pipelined)
-        let mut conn = self.pool.get().await?;
-        let mut pipe = redis::pipe();
-
-        for key in &to_fetch {
-            pipe.get(key);
-        }
-
-        let fetched: Vec<Vec<u8>> = pipe.query_async(&mut *conn).await?;
-
-        // Step 6: Store results and notify waiters
-        {
-            let mut cache = self.cache.write().await;
-            let mut in_flight = self.in_flight.write().await;
-
-            for ((key, lock), data) in locks.iter().zip(fetched) {
-                // Convert Vec<u8> -> Arc<[u8]>
-                let arc_data = Arc::from(data.into_boxed_slice());
-
-                // Store in cache
-                cache.insert(
-                    key.clone(),
-                    CachedValue {
-                        data: Arc::clone(&arc_data),
-                        inserted_at: Instant::now(),
-                    },
-                );
-
-                // Notify waiters (store in lock)
-                let mut guard = lock.lock().await;
-                *guard = Some(Arc::clone(&arc_data));
-
-                // Remove from in-flight
-                in_flight.remove(key);
-
-                // Add to results
-                results.insert(key.clone(), arc_data);
-            }
-        }
-
-        info!("Fetched and cached {} bitmaps", to_fetch.len());
 
         Ok(results)
     }
 
-    /// Clear expired entries from cache (run periodically)
-    pub async fn cleanup_expired(&self) {
-        let mut cache = self.cache.write().await;
-        cache.retain(|key, value| {
-            let expired = value.inserted_at.elapsed() >= self.cache_ttl;
-            if expired {
-                info!("Evicting expired cache entry: {}", key);
-            }
-            !expired
-        });
-    }
-
     /// Get cache statistics
     pub async fn get_stats(&self) -> CacheStats {
-        let cache = self.cache.read().await;
-        let in_flight = self.in_flight.read().await;
-
         CacheStats {
-            cached_keys: cache.len(),
-            in_flight_requests: in_flight.len(),
+            cached_keys: self.cache.entry_count(),
+            weighted_size: self.cache.weighted_size(),
         }
+    }
+
+    /// Manually invalidate a key
+    pub async fn invalidate(&self, key: &str) {
+        self.cache.invalidate(key).await;
+        info!("Invalidated cache key: {}", key);
+    }
+
+    /// Clear all cache entries
+    pub async fn clear(&self) {
+        self.cache.invalidate_all();
+        info!("Cleared all cache entries");
     }
 }
 
 #[derive(Debug)]
 pub struct CacheStats {
-    pub cached_keys: usize,
-    pub in_flight_requests: usize,
+    pub cached_keys: u64,
+    pub weighted_size: u64,
 }
 
 #[cfg(test)]
@@ -325,8 +173,7 @@ mod tests {
             assert_eq!(&**result, &test_data[..]);
         }
 
-        // Only 1 Redis fetch should have happened (others coalesced)
-        // This is verified by the INFO logs
+        // Moka handles coalescing - only 1 fetch should occur
     }
 
     #[tokio::test]
@@ -344,7 +191,7 @@ mod tests {
         let result1 = wrapper.get_bitmap(test_key).await.unwrap();
         assert_eq!(&*result1, &test_data[..]);
 
-        // Second fetch (cache hit)
+        // Second fetch (cache hit - should be fast)
         let result2 = wrapper.get_bitmap(test_key).await.unwrap();
         assert_eq!(&*result2, &test_data[..]);
 
@@ -354,5 +201,30 @@ mod tests {
         // Third fetch (cache expired, should fetch again)
         let result3 = wrapper.get_bitmap(test_key).await.unwrap();
         assert_eq!(&*result3, &test_data[..]);
+    }
+
+    #[tokio::test]
+    async fn test_cache_stats() {
+        let wrapper = setup_test_wrapper().await;
+
+        let mut conn = wrapper.pool.get().await.unwrap();
+        let _: () = redis::cmd("FLUSHALL").query_async(&mut *conn).await.unwrap();
+
+        // Initially empty
+        let stats = wrapper.get_stats().await;
+        assert_eq!(stats.cached_keys, 0);
+
+        // Add some data
+        let test_data = vec![1u8, 2u8, 3u8];
+        let _: () = conn.set("test:key1", test_data.clone()).await.unwrap();
+        let _: () = conn.set("test:key2", test_data).await.unwrap();
+
+        // Fetch to populate cache
+        let _ = wrapper.get_bitmap("test:key1").await.unwrap();
+        let _ = wrapper.get_bitmap("test:key2").await.unwrap();
+
+        // Should have 2 cached keys
+        let stats = wrapper.get_stats().await;
+        assert_eq!(stats.cached_keys, 2);
     }
 }
