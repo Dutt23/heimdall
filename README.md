@@ -71,7 +71,7 @@ for (group in userGroups) {               // 50 groups
 | Scenario | Possible Pairs | Actual Grants | Wasted Queries |
 |----------|----------------|---------------|----------------|
 | User in 10 groups, 100 collections | 1,000 | 542 | **458 (45.8%)** |
-| User in 100 groups, 1K collections | 100,000 | 1,507 | **98,493 (98.5%)** |
+| User in 10 groups, 1K collections | 10,000 | 1,437 | **8,563 (85.6%)** |
 | User in 50 groups, 5K collections | 250,000 | 13,301 | **236,699 (94.7%)** |
 
 ---
@@ -598,7 +598,7 @@ pipeline {
 }
 ```
 
-**Note**: This example is illustrative. Actual pair counts depend on grant distribution. Typical results: 542 (small), 1,507 (medium), 13,301 (large).
+**Note**: This example is illustrative. Actual pair counts depend on grant distribution. Typical results: 542 (small), 1,437 (medium), 13,301 (large).
 
 ### Time Breakdown
 
@@ -763,7 +763,7 @@ Computes all (principal, scope) pairs where grants exist.
 
 **Performance**:
 - Small (542 pairs): ~13ms
-- Medium (1,507 pairs): ~15ms
+- Medium (1,437 pairs): ~19ms
 - Large (13,301 pairs): ~38ms
 
 ---

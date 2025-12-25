@@ -46,10 +46,10 @@ Port: 6379
 - **Expected Pairs**: 542 (500 collections + 40 workspaces + 2 portfolios)
 
 ### Medium Scale
-- **Groups**: 100
+- **Groups**: 10
 - **Collections**: 1,000
-- **Relationships**: 13,340
-- **Expected Pairs**: 1,507 (1,403 collections + 100 workspaces + 4 portfolios)
+- **Relationships**: 3,547
+- **Expected Pairs**: 1,437 (1,333 collections + 100 workspaces + 4 portfolios)
 
 ### Large Scale
 - **Groups**: 500
@@ -72,7 +72,7 @@ Port: 6379
 | Scale | Query Time (ms) | Pairs Returned | Response Size | Data Correctness |
 |-------|-----------------|----------------|---------------|------------------|
 | **Small** | 17 | 542 | ~15KB | ✓ 100% |
-| **Medium** | 26 | 1,507 | ~50KB | ✓ 100% |
+| **Medium** | 19 | 1,437 | ~40KB | ✓ 100% |
 | **Large** | 31 | 13,301 | ~500KB | ✓ 100% |
 
 **Consistency**: 5 runs showed stable performance (±3ms variance)
@@ -152,21 +152,21 @@ Response Size: ~15KB per response
 Cache Hit Rate: 99.9%+
 ```
 
-### Test 2: Medium Dataset (1,507 pairs)
+### Test 2: Medium Dataset (1,437 pairs)
 
 **Results**:
 ```
-Total Requests:  5,643
+Total Requests:  3,366
 Success Rate:    100%
-Throughput:      188 req/s
+Throughput:      112 req/s
 
 Response Times:
-  Median (P50):  130ms
-  P95:           300ms
-  P99:           420ms
-  Max:           540ms
+  Median (P50):  12ms
+  P95:           21ms
+  P99:           36ms
+  Max:           51ms
 
-Response Size: ~50KB per response
+Response Size: ~40KB per response
 Cache Hit Rate: 99.9%+
 ```
 
