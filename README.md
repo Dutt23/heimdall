@@ -55,7 +55,7 @@ for (group in userGroups) {               // 50 groups
             resource = collection,
             principal = group
         )
-        // 99.7% return NOTHING - wasted query!
+        // 99.7% return NOTHING - wasted query
     }
 }
 
@@ -87,9 +87,9 @@ authz-cache **doesn't replace Kotlin** - it tells Kotlin which pairs to check.
 │                                                              │
 │  1. Call cache.computePairs(user, grid)                     │
 │     ↓                                                        │
-│  2. Cache returns: 542-13K pairs (not 250,000!)             │
+│  2. Cache returns: 542-13K pairs (instead of 250,000)       │
 │     ↓                                                        │
-│  3. Query DynamoDB for ONLY those pairs                     │
+│  3. Query DynamoDB for those pairs only                     │
 │     ↓                                                        │
 │  4. Return effective permissions                            │
 └─────────────────────────────────────────────────────────────┘
