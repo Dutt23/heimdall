@@ -222,10 +222,12 @@ pub fn get_relationship_handler(subject_type: &str, resource_type: &str) -> Box<
         ("workspace", "portfolio") => Box::new(SetContainmentRelationship),
 
         // Grants (MUST use BITMAP for aggregate filters!)
-        ("group", "collection") | ("group", "workspace") | ("group", "portfolio") => Box::new(GrantRelationship),
+        // Both user and group grants work the same way
+        ("group", "collection") | ("group", "workspace") | ("group", "portfolio") | ("group", "grid") => Box::new(GrantRelationship),
+        ("user", "collection") | ("user", "workspace") | ("user", "portfolio") | ("user", "grid") => Box::new(GrantRelationship),
 
         _ => {
-            // Unsupported - likely direct user grant (not cached)
+            // Unsupported relationship type
             Box::new(MembershipRelationship)  // Fallback
         }
     }

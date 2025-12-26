@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tower_http::{trace::TraceLayer, compression::CompressionLayer};
 use tracing::info;
 
-#[tokio::main]
+#[tokio::main(flavor = "multi_thread")]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -31,10 +31,24 @@ async fn main() -> anyhow::Result<()> {
     let bitmap_store = Arc::new(BitmapStore::new(pool.clone()));
     let compute_engine = Arc::new(ComputeEngine::new(pool.clone()));
 
+    // Response cache for pre-serialized responses
+    // SHORT TTL (5ms) - only for request coalescing, not long-term caching
+    // Why: Hard to invalidate when grants change (don't know which cached responses are affected)
+    // Bitmap cache (longer TTL) is easy to invalidate with exact keys
+    let response_cache = Arc::new(
+        moka::future::Cache::builder()
+            .max_capacity(10000)  // High capacity for thundering herd
+            .time_to_live(std::time::Duration::from_millis(5))  // 5ms TTL - just for coalescing
+            .build()
+    );
+
+    info!("Response cache initialized (max: 10K entries, TTL: 5ms - request coalescing only)");
+
     let state = AppState {
         bitmap_store,
         compute_engine,
         default_response_format: config.server.default_response_format.clone(),
+        response_cache,
     };
 
     let app = Router::new()
@@ -44,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/bitmap/add-batch", post(add_bitmap_batch))
         .route("/compute-pairs", post(compute_pairs))
         .with_state(state)
-        .layer(CompressionLayer::new())
+        // .layer(CompressionLayer::new())  // Disabled: MessagePack is already compressed
         .layer(TraceLayer::new_for_http());
 
     let addr = format!("{}:{}", config.server.host, config.server.port);

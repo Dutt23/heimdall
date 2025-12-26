@@ -1,29 +1,50 @@
 # Benchmark and Load Test Results
 
 **Date**: December 26, 2024
-**Service**: authz-cache v0.1.0 with Moka cache
+**Service**: authz-cache v0.1.0
+**Optimizations**: Pipelined Redis, response caching (5ms TTL), MessagePack, NO compression layer
+**Key Fix**: Removed CompressionLayer (was gzip-compressing MessagePack, causing severe contention)
+
+---
+
+## Final Performance Results (After All Optimizations)
+
+### 100 Concurrent Users
+
+| Dataset | Pairs | Payload | Median | P95 | P99 | Throughput |
+|---------|-------|---------|--------|-----|-----|------------|
+| Small | 542 | 15KB | 2ms | 5ms | 8ms | 282 req/s |
+| Medium | 1,437 | 40KB | 20ms | 39ms | 53ms | 110 req/s |
+| Large | 13,301 | 400KB | 18ms | 33ms | 44ms | 111 req/s |
+| Extra-large | 52,600 | 1.3MB | 350ms | 470ms | 560ms | 58 req/s |
+
+**Bottleneck** (extra-large): OS send buffer saturation
+- Confirmed via netstat: Send-Q spikes to 34MB during burst
+- Server processing: 35ms
+- Send buffer drain time: ~315ms
+- Total: 350ms
 
 ---
 
 ## Test Environment
 
-### Hardware Specifications
-- **CPU**: Apple M1/M2 (14 physical cores, 14 logical cores)
+### Hardware
+- **CPU**: Apple M1/M2 (14 physical cores)
 - **RAM**: 8GB
 - **OS**: macOS 15.7.2
-- **Disk**: SSD
 
-### Software Stack
-- **Rust**: 1.75+
-- **Redis/Cache**: Dragonfly 1.x (Docker)
-- **Cache Library**: Moka 0.12 (LFU eviction, auto request-coalescing)
-- **HTTP Server**: Axum 0.7 + Tokio async runtime
+### Software
+- **Redis**: Dragonfly 1.x (Docker, 4 threads)
+- **Cache**: Moka 0.12 (response cache: 5ms TTL, bitmap cache: 5s TTL)
+- **HTTP**: Axum 0.7 (CompressionLayer disabled)
+- **Format**: MessagePack
 
-### Service Configuration
+### Configuration
 ```bash
-REDIS_POOL_SIZE=500
-BITMAP_CACHE_TTL_SECS=30
-RUST_LOG=info
+REDIS_POOL_SIZE=50
+BITMAP_CACHE_TTL_SECS=5
+RESPONSE_CACHE_TTL_MS=5
+TOKIO_WORKER_THREADS=14 (default)
 ```
 
 ### Dragonfly Configuration
@@ -218,14 +239,16 @@ Response Times:
 Response Size: 1.3MB per response (4.4x smaller)
 ```
 
-**Comparison**:
+**Comparison** (100 concurrent users, localhost):
 
-| Format | Response Size | Median | P95 | P99 | Throughput | Performance Factor |
-|--------|---------------|--------|-----|-----|------------|--------------------|
+| Format | Response Size | Median | P95 | P99 | Throughput | Speedup |
+|--------|---------------|--------|-----|-----|------------|---------|
 | JSON | 5.9MB | 1,400ms | 3,200ms | 4,400ms | 29 req/s | 1x |
-| MessagePack | 1.3MB | 910ms | 1,800ms | 2,100ms | 45 req/s | 1.5x faster median |
+| MessagePack | 1.3MB | 580ms | 1,700ms | 2,100ms | 47 req/s | 1.6x faster |
 
 **Correctness**: Both formats return identical data (100% validated)
+
+**Bottleneck**: Network send bandwidth. Server processing is 0-35ms, remaining 545-1,365ms is TCP send time. TCP send buffer (131KB) << payload size causes backpressure.
 
 **Performance Breakdown - Single Request**:
 ```

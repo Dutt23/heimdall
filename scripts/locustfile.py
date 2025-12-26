@@ -206,8 +206,8 @@ class LargeScaleTest(HttpUser):
         payload = {
             "tenant_id": TENANT_ID,
             "subject_srn": f"user:u_{USER_ID}",
-            "resource_srn": f"grid:r_{GRID_ID}",
-            "format": "json"  # Test JSON format
+            "resource_srn": f"grid:r_{GRID_ID}"
+            # Uses default msgpack
         }
 
         with self.client.post(

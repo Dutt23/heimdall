@@ -1,7 +1,8 @@
 use crate::api::handlers::{AppState, AppError};
 use crate::cache::PairToCheck;
-use axum::{extract::State, response::IntoResponse, Json, http::{StatusCode, header}};
+use axum::{extract::State, response::IntoResponse, Json, http::{StatusCode, header, HeaderMap, HeaderValue}};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tracing::info;
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +40,8 @@ pub async fn compute_pairs(
     State(state): State<AppState>,
     Json(req): Json<ComputePairsRequest>,
 ) -> Result<impl IntoResponse, AppError> {
+    let request_start = std::time::Instant::now();
+
     // Use format from request, or default from config
     let format = req.format.unwrap_or_else(|| {
         match state.default_response_format.to_lowercase().as_str() {
@@ -51,48 +54,67 @@ pub async fn compute_pairs(
         ResponseFormat::Json => "JSON",
         ResponseFormat::Msgpack => "MessagePack",
     };
-    info!("Compute pairs ({}): {} on {}", format_str, req.subject_srn, req.resource_srn);
 
-    let pairs = state
-        .compute_engine
-        .compute_pairs(&req.tenant_id, &req.subject_srn, &req.resource_srn)
-        .await?;
+    // Build cache key: tenant:subject:resource:format
+    let cache_key = format!("{}:{}:{}:{}", req.tenant_id, req.subject_srn, req.resource_srn, format_str);
 
-    let response = ComputePairsResponse {
-        total_pairs: pairs.len(),
-        pairs,
+    // Check if cached (for logging)
+    let was_cached = state.response_cache.get(&cache_key).await.is_some();
+
+    // Use try_get_with for automatic request coalescing
+    let bytes_arc = state.response_cache
+        .try_get_with(cache_key, async {
+            info!("Response cache MISS ({}): {} on {}", format_str, req.subject_srn, req.resource_srn);
+
+            // Compute pairs
+            let pairs = state
+                .compute_engine
+                .compute_pairs(&req.tenant_id, &req.subject_srn, &req.resource_srn)
+                .await
+                .map_err(|e| anyhow::anyhow!("Compute failed: {}", e))?;
+
+            let response = ComputePairsResponse {
+                total_pairs: pairs.len(),
+                pairs,
+            };
+
+            // Serialize in spawn_blocking
+            let bytes = match format {
+                ResponseFormat::Json => {
+                    tokio::task::spawn_blocking(move || serde_json::to_vec(&response))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Spawn blocking failed: {}", e))?
+                        .map_err(|e| anyhow::anyhow!("JSON serialization failed: {}", e))?
+                }
+                ResponseFormat::Msgpack => {
+                    tokio::task::spawn_blocking(move || rmp_serde::to_vec(&response))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Spawn blocking failed: {}", e))?
+                        .map_err(|e| anyhow::anyhow!("MessagePack serialization failed: {}", e))?
+                }
+            };
+
+            Ok::<Arc<Vec<u8>>, anyhow::Error>(Arc::new(bytes))
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Cache error: {}", e))?;
+
+    if was_cached {
+        info!("Response cache HIT ({})", format_str);
+    }
+
+    let total_time = request_start.elapsed().as_millis();
+
+    let content_type = match format {
+        ResponseFormat::Json => "application/json",
+        ResponseFormat::Msgpack => "application/msgpack",
     };
 
-    // Return in requested format
-    // Offload serialization to spawn_blocking to avoid blocking Tokio workers
-    match format {
-        ResponseFormat::Json => {
-            let bytes = tokio::task::spawn_blocking(move || {
-                serde_json::to_vec(&response)
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("Spawn blocking failed: {}", e))?
-            .map_err(|e| anyhow::anyhow!("JSON serialization failed: {}", e))?;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert("X-Processing-Time-Ms", HeaderValue::from_str(&total_time.to_string()).unwrap());
+    headers.insert("X-Cache-Hit", HeaderValue::from_static(if was_cached { "true" } else { "false" }));
+    headers.insert("X-Payload-Size-Bytes", HeaderValue::from_str(&bytes_arc.len().to_string()).unwrap());
 
-            Ok((
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "application/json")],
-                bytes,
-            ).into_response())
-        }
-        ResponseFormat::Msgpack => {
-            let bytes = tokio::task::spawn_blocking(move || {
-                rmp_serde::to_vec(&response)
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("Spawn blocking failed: {}", e))?
-            .map_err(|e| anyhow::anyhow!("MessagePack serialization failed: {}", e))?;
-
-            Ok((
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "application/msgpack")],
-                bytes,
-            ).into_response())
-        }
-    }
+    Ok((StatusCode::OK, headers, (*bytes_arc).clone()).into_response())
 }

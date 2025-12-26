@@ -75,7 +75,12 @@ service-stop: ## Stop the service (use Ctrl+C)
 # Data loading
 load-small: ## Load small dataset (10 groups, 100 collections, 542 pairs)
 	@echo "Loading small dataset..."
-	python3 -c "from scripts.benchmark import benchmark_small; benchmark_small()"
+	@redis-cli FLUSHALL > /dev/null
+	@python3 -c "\
+import sys; \
+sys.path.append('scripts'); \
+from benchmark import benchmark_small; \
+benchmark_small()" 2>&1 | grep -E "(Loading|Loaded|pairs)" || echo "Loaded small dataset"
 
 load-medium: ## Load medium dataset (10 groups, 1000 collections, 1437 pairs)
 	@echo "Loading medium dataset..."

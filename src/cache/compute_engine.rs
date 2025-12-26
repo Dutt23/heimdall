@@ -6,6 +6,14 @@ use std::env;
 
 use super::keys::BitmapKeys;
 use super::bitmap_utils::{bitwise_and, extract_set_bits, check_bit};
+use super::principal::{Principal, User, Group, AnyPrincipal};
+use super::resource::{Resource, Grid, Collection, Workspace, Portfolio, AnyResource};
+
+// Resource type constants (use traits instead of hardcoded strings)
+const RESOURCE_TYPE_GRID: &str = "grid";
+const RESOURCE_TYPE_COLLECTION: &str = "collection";
+const RESOURCE_TYPE_WORKSPACE: &str = "workspace";
+const RESOURCE_TYPE_PORTFOLIO: &str = "portfolio";
 
 pub struct ComputeEngine {
     pool: Pool,
@@ -21,11 +29,7 @@ pub struct PairToCheck {
     pub is_transitive: bool,
 }
 
-// Helper: Entity with ID and type
-struct Entity {
-    id: u32,
-    entity_type: &'static str,
-}
+// Note: Entity replaced with AnyPrincipal and AnyResource traits
 
 impl ComputeEngine {
     pub fn new(pool: Pool) -> Self {
@@ -57,27 +61,30 @@ impl ComputeEngine {
 
         info!("Computing: {}:{} on {}:{}", subject_type, subject_id, resource_type, resource_id);
 
-        // Step 1: Expand principals (IDs only)
+        // Step 1: Expand principals
         let step1_start = std::time::Instant::now();
-        let mut principal_entities = vec![Entity {
-            id: subject_id,
-            entity_type: if subject_type.contains("user") { "user" } else { "group" },
-        }];
+        let mut principal_entities: Vec<AnyPrincipal> = vec![];
 
         if subject_type.contains("user") {
+            // Add user
+            principal_entities.push(AnyPrincipal::user(subject_id));
+
+            // Get user's groups
             let groups = self.get_user_groups(tenant, subject_id).await?;
             for group_id in groups {
-                principal_entities.push(Entity {
-                    id: group_id,
-                    entity_type: "group",
-                });
+                principal_entities.push(AnyPrincipal::group(group_id));
             }
+        } else {
+            // Subject is a group
+            principal_entities.push(AnyPrincipal::group(subject_id));
         }
 
         let group_ids: Vec<u32> = principal_entities
             .iter()
-            .filter(|e| e.entity_type == "group")
-            .map(|e| e.id)
+            .filter_map(|p| match p {
+                AnyPrincipal::Group(g) => Some(g.id()),
+                _ => None,
+            })
             .collect();
 
         info!("⏱ Step 1 (get groups): {:?} - {} principals", step1_start.elapsed(), principal_entities.len());
@@ -85,33 +92,71 @@ impl ComputeEngine {
         // Step 2: Expand resource to scopes and get validated pairs
         let step2_start = std::time::Instant::now();
         let (direct_scopes, validated_transitive_pairs) = match resource_type {
-            "grid" | "dashboard" => self.expand_grid_resource(tenant, resource_id, &group_ids).await?,
+            "grid" | "dashboard" => self.expand_grid_resource(tenant, resource_id, &principal_entities, &group_ids).await?,
             "collection" => self.expand_collection_resource(tenant, resource_id, &group_ids).await?,
             "workspace" => self.expand_workspace_resource(tenant, resource_id, &group_ids).await?,
             "portfolio" => {
-                let direct = vec![Entity { id: resource_id, entity_type: "portfolio" }];
+                let direct = vec![AnyResource::portfolio(resource_id)];
                 (direct, Vec::new())
             }
-            _ => (vec![Entity { id: resource_id, entity_type: if resource_type.contains("grid") { "grid" } else { "unknown" } }], Vec::new()),
+            _ => {
+                // Unknown resource type - treat as grid for backwards compatibility
+                let direct = vec![AnyResource::grid(resource_id)];
+                (direct, Vec::new())
+            }
         };
 
         info!("⏱ Step 2 (expand resource): {:?} - {} direct scopes, {} validated pairs",
               step2_start.elapsed(), direct_scopes.len(), validated_transitive_pairs.len());
 
+        // Log what direct scopes we found
+        for scope in &direct_scopes {
+            info!("  Direct scope to check: {} ({})", scope.resource_type(), scope.id());
+        }
+
         // Step 3: Build pairs
-        // Optimize: Pre-allocate with estimated capacity
+        info!("Step 3: Checking direct grants - {} principals × {} scopes = {} checks",
+              principal_entities.len(), direct_scopes.len(),
+              principal_entities.len() * direct_scopes.len());
+
         let estimated_pairs = validated_transitive_pairs.len() + direct_scopes.len() * principal_entities.len();
         let mut pairs = Vec::with_capacity(estimated_pairs);
 
-        // Direct pairs (is_transitive = false) - still need to check these (small number)
-        for principal in &principal_entities {
+        // Direct pairs (is_transitive = false) - PIPELINED for efficiency
+        if !direct_scopes.is_empty() && !principal_entities.is_empty() {
+            let mut conn = self.pool.get().await?;
+
+            // Build all checks with calculated chunk/offset
+            let mut checks = Vec::new();
             for scope in &direct_scopes {
-                if self.check_grant_exists(tenant, principal, scope).await? {
+                let (chunk, offset) = BitmapKeys::chunk_and_offset(scope.id());
+                for principal in &principal_entities {
+                    let key = BitmapKeys::bitmap(
+                        principal.principal_type(),
+                        scope.resource_type(),
+                        tenant,
+                        principal.id(),
+                        chunk
+                    );
+                    checks.push((principal, scope, key, offset));
+                }
+            }
+
+            // Pipeline all GETBIT calls
+            let mut pipe = redis::pipe();
+            for (_, _, key, offset) in &checks {
+                pipe.getbit(key, *offset as usize);
+            }
+            let results: Vec<bool> = pipe.query_async(&mut *conn).await?;
+
+            // Build pairs from results
+            for ((principal, scope, _, _), has_grant) in checks.iter().zip(results) {
+                if has_grant {
                     pairs.push(PairToCheck {
-                        principal_id: principal.id,
-                        principal_type: principal.entity_type,
-                        scope_id: scope.id,
-                        scope_type: scope.entity_type,
+                        principal_id: principal.id(),
+                        principal_type: principal.principal_type(),
+                        scope_id: scope.id(),
+                        scope_type: scope.resource_type(),
                         is_transitive: false,
                     });
                 }
@@ -119,10 +164,10 @@ impl ComputeEngine {
         }
 
         // Transitive pairs (is_transitive = true) - ALREADY VALIDATED during intersection!
-        for (group_id, scope_id, scope_type) in validated_transitive_pairs {
+        for (principal_id, principal_type, scope_id, scope_type) in validated_transitive_pairs {
             pairs.push(PairToCheck {
-                principal_id: group_id,
-                principal_type: "group",
+                principal_id,
+                principal_type,
                 scope_id,
                 scope_type,
                 is_transitive: true,
@@ -141,8 +186,19 @@ impl ComputeEngine {
                 && a.scope_id == b.scope_id
         });
 
+        // Count by type for logging
+        let mut counts = std::collections::HashMap::new();
+        for pair in &pairs {
+            *counts.entry(pair.scope_type).or_insert(0) += 1;
+        }
+
         info!("⏱ TOTAL TIME: {:?} - {} pairs returned (eliminated {} duplicates)",
               start.elapsed(), pairs.len(), before_dedup - pairs.len());
+        info!("  Breakdown: grid={}, collection={}, workspace={}, portfolio={}",
+              counts.get("grid").unwrap_or(&0),
+              counts.get("collection").unwrap_or(&0),
+              counts.get("workspace").unwrap_or(&0),
+              counts.get("portfolio").unwrap_or(&0));
 
         Ok(pairs)
     }
@@ -150,54 +206,69 @@ impl ComputeEngine {
     /// Expand grid resource (Sources 3-6 direct, 7-12 transitive)
     /// Returns (direct_scopes, validated_transitive_pairs)
     /// validated_transitive_pairs are (group_id, scope_id, scope_type) that passed intersection
-    #[instrument(skip(self, group_ids), fields(tenant, grid_id, num_groups = group_ids.len()))]
+    #[instrument(skip(self, principals, group_ids), fields(tenant, grid_id, num_principals = principals.len()))]
     async fn expand_grid_resource(
         &self,
         tenant: &str,
         grid_id: u32,
+        principals: &[AnyPrincipal],
         group_ids: &[u32],
-    ) -> Result<(Vec<Entity>, Vec<(u32, u32, &'static str)>)> {
+    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str)>)> {
         let _expand_start = std::time::Instant::now();
-        // Optimize: Pre-allocate with estimated capacity
-        let mut direct = Vec::with_capacity(50);  // Typically small
-        let mut validated_pairs = Vec::with_capacity(10000);  // Typically large
+        let mut direct = Vec::new();
+        let mut validated_pairs = Vec::new();
+
+        // Add the grid itself to check for direct grants
+        direct.push(AnyResource::grid(grid_id));
 
         // Direct: Grid's workspace (still need to check these - small number)
         let t1 = std::time::Instant::now();
         let workspace_pairs = self.find_matched_resources(tenant, "grid", grid_id, "workspace", group_ids).await?;
         info!("  ⏱ find_matched_resources(workspace): {:?}", t1.elapsed());
 
-        let mut workspace_ids: Vec<u32> = workspace_pairs.iter().map(|(_, ws_id)| *ws_id).collect();
+        let mut workspace_ids: Vec<u32> = workspace_pairs.iter().map(|(_, _, ws_id)| *ws_id).collect();
         workspace_ids.sort();
         workspace_ids.dedup();
 
         for ws_id in &workspace_ids {
-            direct.push(Entity { id: *ws_id, entity_type: "workspace" });
+            direct.push(AnyResource::workspace(*ws_id));
         }
 
         // Direct: Workspace's portfolios
         let t2 = std::time::Instant::now();
         for ws_id in &workspace_ids {
             let pf_pairs = self.find_matched_resources(tenant, "workspace", *ws_id, "portfolio", group_ids).await?;
-            let pf_ids: Vec<u32> = pf_pairs.iter().map(|(_, pf_id)| *pf_id).collect();
+            let pf_ids: Vec<u32> = pf_pairs.iter().map(|(_, _, pf_id)| *pf_id).collect();
             for pf_id in pf_ids {
-                direct.push(Entity { id: pf_id, entity_type: "portfolio" });
+                direct.push(AnyResource::portfolio(pf_id));
             }
         }
         info!("  ⏱ find_matched_resources(portfolio): {:?}", t2.elapsed());
 
         // Transitive: Collections (ALREADY VALIDATED!)
+        // Check ALL principals (user + groups) on collections
         let t3 = std::time::Instant::now();
-        let collection_pairs = self.find_matched_resources(tenant, "grid", grid_id, "collection", group_ids).await?;
-        info!("  ⏱ find_matched_resources(collection): {:?} - {} pairs", t3.elapsed(), collection_pairs.len());
 
-        for (group_id, coll_id) in &collection_pairs {
-            validated_pairs.push((*group_id, *coll_id, "collection"));
+        // Use fetch-to-rust path with all principals
+        let collection_pairs = if env::var("USE_FETCH_TO_RUST").unwrap_or_else(|_| "true".to_string()).parse::<bool>().unwrap_or(true) {
+            let pairs = self.find_matched_resources_fetch_to_rust(tenant, "grid", grid_id, "collection", principals).await?;
+            info!("  ⏱ find_matched_resources(collection): {:?} - {} pairs (user + groups)", t3.elapsed(), pairs.len());
+            pairs
+        } else {
+            // Fallback: groups only
+            let pairs = self.find_matched_resources(tenant, "grid", grid_id, "collection", group_ids).await?;
+            info!("  ⏱ find_matched_resources(collection): {:?} - {} pairs (groups only)", t3.elapsed(), pairs.len());
+            pairs
+        };
+
+        // Need to reconstruct principal type from principals list
+        for (principal_id, principal_type, coll_id) in &collection_pairs {
+            validated_pairs.push((*principal_id, *principal_type, *coll_id, RESOURCE_TYPE_COLLECTION));
         }
 
         // Cascading: Collection workspaces (FETCH-TO-RUST OPTIMIZED!)
         let t_ws = std::time::Instant::now();
-        let collection_ids: Vec<u32> = collection_pairs.iter().map(|(_, coll_id)| *coll_id).collect();
+        let collection_ids: Vec<u32> = collection_pairs.iter().map(|(_, _, coll_id)| *coll_id).collect();
         let unique_collections: Vec<u32> = {
             let mut set: std::collections::HashSet<u32> = collection_ids.iter().cloned().collect();
             let mut vec: Vec<u32> = set.drain().collect();
@@ -239,42 +310,44 @@ impl ComputeEngine {
             ws_chunks.insert(chunk);
         }
 
-        // Fetch workspace bitmaps for all groups (1 RTT)
+        // Fetch workspace bitmaps for ALL principals (user + groups) in 1 RTT
         let mut bitmap_pipe = redis::pipe();
         for chunk in &ws_chunks {
-            for group_id in group_ids {
-                let key = BitmapKeys::bitmap("group", "workspace", tenant, *group_id, *chunk);
+            for principal in principals {
+                let key = principal.bitmap_key(tenant, "workspace", *chunk);
                 bitmap_pipe.get(&key);
             }
         }
         let ws_bitmaps: Vec<Option<Vec<u8>>> = bitmap_pipe.query_async(&mut *conn).await?;
 
-        // Build map: (group_id, chunk) → bitmap
+        // Build map: (principal_id, principal_type, chunk) → bitmap
         let mut ws_bitmap_map = std::collections::HashMap::new();
         let ws_chunks_vec: Vec<u32> = ws_chunks.iter().cloned().collect();
         let mut idx = 0;
         for chunk in &ws_chunks_vec {
-            for group_id in group_ids {
+            for principal in principals {
                 if let Some(bitmap) = &ws_bitmaps[idx] {
-                    ws_bitmap_map.insert((*group_id, *chunk), bitmap.clone());
+                    let key = (principal.id(), principal.principal_type(), *chunk);
+                    ws_bitmap_map.insert(key, bitmap.clone());
                 }
                 idx += 1;
             }
         }
 
-        // Check in-memory (0 RTT!)
+        // Check in-memory (0 RTT!) for ALL principals
         for ws_id in &all_workspace_ids {
             let (chunk, offset) = BitmapKeys::chunk_and_offset(*ws_id);
-            for group_id in group_ids {
-                if let Some(bitmap) = ws_bitmap_map.get(&(*group_id, chunk)) {
+            for principal in principals {
+                let key = (principal.id(), principal.principal_type(), chunk);
+                if let Some(bitmap) = ws_bitmap_map.get(&key) {
                     if check_bit(bitmap, offset) {
-                        validated_pairs.push((*group_id, *ws_id, "workspace"));
+                        validated_pairs.push((principal.id(), principal.principal_type(), *ws_id, RESOURCE_TYPE_WORKSPACE));
                     }
                 }
             }
         }
         info!("  ⏱ Workspace cascade (fetch-to-rust): {:?} - {} pairs", t_ws.elapsed(),
-              validated_pairs.iter().filter(|(_, _, t)| *t == "workspace").count());
+              validated_pairs.iter().filter(|(_, _, _, t)| *t == RESOURCE_TYPE_WORKSPACE).count());
 
         // Cascading: Workspace portfolios (FETCH-TO-RUST OPTIMIZED!)
         let t_pf = std::time::Instant::now();
@@ -313,42 +386,44 @@ impl ComputeEngine {
             pf_chunks.insert(chunk);
         }
 
-        // Fetch portfolio bitmaps (1 RTT)
+        // Fetch portfolio bitmaps for ALL principals (user + groups) in 1 RTT
         let mut pf_bitmap_pipe = redis::pipe();
         for chunk in &pf_chunks {
-            for group_id in group_ids {
-                let key = BitmapKeys::bitmap("group", "portfolio", tenant, *group_id, *chunk);
+            for principal in principals {
+                let key = principal.bitmap_key(tenant, "portfolio", *chunk);
                 pf_bitmap_pipe.get(&key);
             }
         }
         let pf_bitmaps: Vec<Option<Vec<u8>>> = pf_bitmap_pipe.query_async(&mut *conn).await?;
 
-        // Build map
+        // Build map: (principal_id, principal_type, chunk) → bitmap
         let mut pf_bitmap_map = std::collections::HashMap::new();
         let pf_chunks_vec: Vec<u32> = pf_chunks.iter().cloned().collect();
         let mut idx2 = 0;
         for chunk in &pf_chunks_vec {
-            for group_id in group_ids {
+            for principal in principals {
                 if let Some(bitmap) = &pf_bitmaps[idx2] {
-                    pf_bitmap_map.insert((*group_id, *chunk), bitmap.clone());
+                    let key = (principal.id(), principal.principal_type(), *chunk);
+                    pf_bitmap_map.insert(key, bitmap.clone());
                 }
                 idx2 += 1;
             }
         }
 
-        // Check in-memory
+        // Check in-memory for ALL principals
         for pf_id in &all_portfolio_ids {
             let (chunk, offset) = BitmapKeys::chunk_and_offset(*pf_id);
-            for group_id in group_ids {
-                if let Some(bitmap) = pf_bitmap_map.get(&(*group_id, chunk)) {
+            for principal in principals {
+                let key = (principal.id(), principal.principal_type(), chunk);
+                if let Some(bitmap) = pf_bitmap_map.get(&key) {
                     if check_bit(bitmap, offset) {
-                        validated_pairs.push((*group_id, *pf_id, "portfolio"));
+                        validated_pairs.push((principal.id(), principal.principal_type(), *pf_id, RESOURCE_TYPE_PORTFOLIO));
                     }
                 }
             }
         }
         info!("  ⏱ Portfolio cascade (fetch-to-rust): {:?} - {} pairs", t_pf.elapsed(),
-              validated_pairs.iter().filter(|(_, _, t)| *t == "portfolio").count());
+              validated_pairs.iter().filter(|(_, _, _, t)| *t == RESOURCE_TYPE_PORTFOLIO).count());
 
         Ok((direct, validated_pairs))
     }
@@ -359,22 +434,22 @@ impl ComputeEngine {
         tenant: &str,
         collection_id: u32,
         group_ids: &[u32],
-    ) -> Result<(Vec<Entity>, Vec<(u32, u32, &'static str)>)> {
+    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str)>)> {
         let direct = Vec::new();
         let mut validated_pairs = Vec::new();
 
         // Workspaces (ALREADY VALIDATED!)
         let ws_pairs = self.find_matched_resources(tenant, "collection", collection_id, "workspace", group_ids).await?;
-        for (group_id, ws_id) in &ws_pairs {
-            validated_pairs.push((*group_id, *ws_id, "workspace"));
+        for (group_id, _, ws_id) in &ws_pairs {
+            validated_pairs.push((*group_id, "group", *ws_id, RESOURCE_TYPE_WORKSPACE));
         }
 
         // Portfolios (ALREADY VALIDATED!)
-        let workspace_ids: std::collections::HashSet<u32> = ws_pairs.iter().map(|(_, ws_id)| *ws_id).collect();
+        let workspace_ids: std::collections::HashSet<u32> = ws_pairs.iter().map(|(_, _, ws_id)| *ws_id).collect();
         for ws_id in workspace_ids {
             let pf_pairs = self.find_matched_resources(tenant, "workspace", ws_id, "portfolio", group_ids).await?;
-            for (group_id, pf_id) in pf_pairs {
-                validated_pairs.push((group_id, pf_id, "portfolio"));
+            for (group_id, _, pf_id) in pf_pairs {
+                validated_pairs.push((group_id, "group", pf_id, RESOURCE_TYPE_PORTFOLIO));
             }
         }
 
@@ -387,14 +462,14 @@ impl ComputeEngine {
         tenant: &str,
         workspace_id: u32,
         group_ids: &[u32],
-    ) -> Result<(Vec<Entity>, Vec<(u32, u32, &'static str)>)> {
+    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str)>)> {
         let direct = Vec::new();
         let mut validated_pairs = Vec::new();
 
         // Portfolios (ALREADY VALIDATED!)
         let pf_pairs = self.find_matched_resources(tenant, "workspace", workspace_id, "portfolio", group_ids).await?;
-        for (group_id, pf_id) in pf_pairs {
-            validated_pairs.push((group_id, pf_id, "portfolio"));
+        for (group_id, _, pf_id) in pf_pairs {
+            validated_pairs.push((group_id, "group", pf_id, RESOURCE_TYPE_PORTFOLIO));
         }
 
         Ok((direct, validated_pairs))
@@ -409,7 +484,7 @@ impl ComputeEngine {
         from_ids: &[u32],
         to_type: &str,
         group_ids: &[u32],
-    ) -> Result<Vec<(u32, u32)>> {
+    ) -> Result<Vec<(u32, &'static str, u32)>> {
 
         if from_ids.is_empty() {
             return Ok(vec![]);
@@ -452,7 +527,7 @@ impl ComputeEngine {
         let mut pairs = Vec::new();
         for ((resource_id, group_id), has_grant) in checks.iter().zip(results) {
             if has_grant {
-                pairs.push((*group_id, *resource_id));
+                pairs.push((*group_id, "group", *resource_id));
             }
         }
 
@@ -470,7 +545,7 @@ impl ComputeEngine {
         from_id: u32,
         to_type: &str,
         group_ids: &[u32],
-    ) -> Result<Vec<(u32, u32)>> {
+    ) -> Result<Vec<(u32, &'static str, u32)>> {
         self.find_matched_resources_set_containment_batch(
             tenant,
             from_type,
@@ -481,21 +556,7 @@ impl ComputeEngine {
     }
 
     /// Check if a grant exists between principal and scope
-    async fn check_grant_exists(
-        &self,
-        tenant: &str,
-        principal: &Entity,
-        scope: &Entity,
-    ) -> Result<bool> {
-        let mut conn = self.pool.get().await?;
-
-        let (chunk, offset) = BitmapKeys::chunk_and_offset(scope.id);
-        let key = BitmapKeys::bitmap(&principal.entity_type, &scope.entity_type, tenant, principal.id, chunk);
-
-        let bit: bool = conn.getbit(&key, offset as usize).await?;
-
-        Ok(bit)
-    }
+    // check_grant_exists removed - now using pipelined approach in direct grant checking (lines 120-158)
 
     /// Find matched resources using intersection + aggregate filter (PIPELINED!)
     /// Returns pairs of (group_id, resource_id) - we already validated these during intersection!
@@ -506,7 +567,8 @@ impl ComputeEngine {
         from_id: u32,
         to_type: &str,
         group_ids: &[u32],
-    ) -> Result<Vec<(u32, u32)>> {
+    ) -> Result<Vec<(u32, &'static str, u32)>> {
+        // Returns: (principal_id, principal_type, resource_id)
         // Check if this is a SET-based containment relationship (low cardinality)
         let is_set_containment = matches!(
             (from_type, to_type),
@@ -526,7 +588,11 @@ impl ComputeEngine {
 
         if use_fetch_to_rust {
             info!("Using FETCH-TO-RUST optimization");
-            return self.find_matched_resources_fetch_to_rust(tenant, from_type, from_id, to_type, group_ids).await;
+            // Convert group_ids to principals
+            let principals: Vec<AnyPrincipal> = group_ids.iter()
+                .map(|&id| AnyPrincipal::group(id))
+                .collect();
+            return self.find_matched_resources_fetch_to_rust(tenant, from_type, from_id, to_type, &principals).await;
         }
 
         // Standard bitmap-based intersection (grid→collection, group→X)
@@ -597,10 +663,10 @@ impl ComputeEngine {
                     .invoke_async(&mut *conn)
                     .await?;
 
-                // Create pairs: (group_id, resource_id)
+                // Create pairs: (group_id, "group", resource_id)
                 // We already validated these during BITOP AND!
                 for resource_id in ids {
-                    all_pairs.push((*group_id, resource_id));
+                    all_pairs.push((*group_id, "group", resource_id));
                 }
                 temp_keys_to_clean.push(temp_key);
             }
@@ -624,18 +690,18 @@ impl ComputeEngine {
         Ok(all_pairs)
     }
 
-    /// EXPERIMENTAL: Fetch-to-Rust optimization
+    /// Fetch-to-Rust optimization with support for mixed principals (user + groups)
     /// Fetch all bitmaps and process intersections in Rust (parallel!)
-    /// Reduces Lua overhead and enables parallelization
-    #[instrument(skip(self, group_ids), fields(tenant, from_type, from_id, to_type, num_groups = group_ids.len()))]
+    #[instrument(skip(self, principals), fields(tenant, from_type, from_id, to_type, num_principals = principals.len()))]
     async fn find_matched_resources_fetch_to_rust(
         &self,
         tenant: &str,
         from_type: &str,
         from_id: u32,
         to_type: &str,
-        group_ids: &[u32],
-    ) -> Result<Vec<(u32, u32)>> {
+        principals: &[AnyPrincipal],
+    ) -> Result<Vec<(u32, &'static str, u32)>> {
+        // Returns: (principal_id, principal_type, resource_id)
         let fn_start = std::time::Instant::now();
 
         let t_conn = std::time::Instant::now();
@@ -651,30 +717,81 @@ impl ComputeEngine {
             return Ok(vec![]);
         }
 
-        // Step 1: Pipeline - Load all aggregate indexes (1 RTT)
+        // Step 1: Pipeline - Load aggregate indexes for BOTH user and group (1 RTT)
         let t_agg = std::time::Instant::now();
+        let has_users = principals.iter().any(|p| matches!(p, AnyPrincipal::User(_)));
+        let has_groups = principals.iter().any(|p| matches!(p, AnyPrincipal::Group(_)));
+
         let mut agg_pipe = redis::pipe();
         for chunk in &resource_chunks {
-            let agg_idx_key = BitmapKeys::aggregate_index("group", to_type, tenant, *chunk);
-            agg_pipe.smembers(&agg_idx_key);
-        }
-        let agg_results: Vec<Vec<u32>> = agg_pipe.query_async(&mut *conn).await?;
-        info!("    ⏱ get aggregates: {:?}", t_agg.elapsed());
-
-        // Build list of (chunk, group) combinations to check
-        let t_filter = std::time::Instant::now();
-        // Optimize: Pre-allocate with estimated capacity
-        let estimated_capacity = resource_chunks.len() * group_ids.len().min(10);
-        let mut operations = Vec::with_capacity(estimated_capacity);
-        for (i, chunk) in resource_chunks.iter().enumerate() {
-            let relevant_groups = &agg_results[i];
-            // Optimize: Use references, avoid cloning u32s
-            for &group_id in relevant_groups.iter().filter(|&&gid| group_ids.contains(&gid)) {
-                operations.push((*chunk, group_id));
+            if has_users {
+                let user_agg_key = User::aggregate_key(tenant, to_type, *chunk);
+                agg_pipe.smembers(&user_agg_key);
+            }
+            if has_groups {
+                let group_agg_key = Group::aggregate_key(tenant, to_type, *chunk);
+                agg_pipe.smembers(&group_agg_key);
             }
         }
-        info!("    ⏱ filter groups: {:?} - {} operations (from {} agg groups)",
-              t_filter.elapsed(), operations.len(), agg_results.iter().map(|v| v.len()).sum::<usize>());
+        let agg_results_flat: Vec<Vec<u32>> = agg_pipe.query_async(&mut *conn).await?;
+
+        // Split results back into user/group aggregates
+        let mut agg_results_user = Vec::new();
+        let mut agg_results_group = Vec::new();
+        let mut flat_idx = 0;
+        for _chunk in &resource_chunks {
+            if has_users {
+                agg_results_user.push(agg_results_flat[flat_idx].clone());
+                flat_idx += 1;
+            }
+            if has_groups {
+                agg_results_group.push(agg_results_flat[flat_idx].clone());
+                flat_idx += 1;
+            }
+        }
+        info!("    ⏱ get aggregates: {:?} (user: {}, group: {})", t_agg.elapsed(), has_users, has_groups);
+
+        // Group principals by type for filtering
+        let user_ids: Vec<u32> = principals.iter()
+            .filter_map(|p| match p {
+                AnyPrincipal::User(u) => Some(u.id()),
+                _ => None,
+            })
+            .collect();
+
+        let group_ids: Vec<u32> = principals.iter()
+            .filter_map(|p| match p {
+                AnyPrincipal::Group(g) => Some(g.id()),
+                _ => None,
+            })
+            .collect();
+
+        // Build list of (chunk, principal) combinations to check
+        let t_filter = std::time::Instant::now();
+        let mut operations: Vec<(u32, AnyPrincipal)> = Vec::new();
+
+        for (i, chunk) in resource_chunks.iter().enumerate() {
+            // Filter users using user aggregate
+            if has_users {
+                let relevant_users = &agg_results_user[i];
+                for &user_id in user_ids.iter().filter(|&&uid| relevant_users.contains(&uid)) {
+                    operations.push((*chunk, AnyPrincipal::user(user_id)));
+                }
+            }
+
+            // Filter groups using group aggregate
+            if has_groups {
+                let relevant_groups = &agg_results_group[i];
+                for &group_id in group_ids.iter().filter(|&&gid| relevant_groups.contains(&gid)) {
+                    operations.push((*chunk, AnyPrincipal::group(group_id)));
+                }
+            }
+        }
+
+        let agg_total: usize = agg_results_user.iter().map(|v| v.len()).sum::<usize>()
+            + agg_results_group.iter().map(|v| v.len()).sum::<usize>();
+        info!("    ⏱ filter principals: {:?} - {} operations ({} users, {} groups, {} agg total)",
+              t_filter.elapsed(), operations.len(), user_ids.len(), group_ids.len(), agg_total);
 
         if operations.is_empty() {
             return Ok(vec![]);
@@ -693,10 +810,10 @@ impl ComputeEngine {
             keys.push(resource_key);
         }
 
-        // Collect group bitmap keys
-        for (chunk, group_id) in &operations {
-            let group_key = BitmapKeys::bitmap("group", to_type, tenant, *group_id, *chunk);
-            keys.push(group_key);
+        // Collect principal bitmap keys (user + groups)
+        for (chunk, principal) in &operations {
+            let principal_key = principal.bitmap_key(tenant, to_type, *chunk);
+            keys.push(principal_key);
         }
         debug!("build_keys={:?}", t_keys.elapsed());
 
@@ -716,7 +833,7 @@ impl ComputeEngine {
                     .map(|v| v.clone())
             })
             .collect();
-        let bitmaps = bitmaps?;
+        let bitmaps: Vec<std::sync::Arc<[u8]>> = bitmaps?;
         debug!("reconstruct={:?}", t_reconstruct.elapsed());
 
         // CRITICAL: Release connection NOW before CPU work!
@@ -743,25 +860,27 @@ impl ComputeEngine {
 
             // Process all operations in PARALLEL using rayon thread pool
             let t_rayon = std::time::Instant::now();
-            let pairs: Vec<(u32, u32)> = operations
+            let pairs: Vec<(u32, &'static str, u32)> = operations
                 .par_iter()
                 .enumerate()
-                .flat_map(|(op_idx, (chunk, group_id))| {
+                .flat_map(|(op_idx, (chunk, principal))| {
                     // OPTIMIZED: O(1) HashMap lookup instead of O(n) linear search
                     let resource_bitmap_idx = chunk_to_idx
                         .get(chunk)
                         .expect("Chunk must exist in index");
                     let resource_bitmap = &bitmaps[*resource_bitmap_idx];
-                    let group_bitmap = &bitmaps[resource_bitmaps_count + op_idx];
+                    let principal_bitmap = &bitmaps[resource_bitmaps_count + op_idx];
 
                     // Bitwise AND in Rust (native CPU operation, ~5 microseconds)
-                    let result = bitwise_and(resource_bitmap, group_bitmap);
+                    let result = bitwise_and(resource_bitmap, principal_bitmap);
 
                     // Extract set bits (~50 microseconds)
                     let ids = extract_set_bits(&result, *chunk, 100000);
 
-                    // Return pairs for this group
-                    ids.into_iter().map(move |id| (*group_id, id)).collect::<Vec<_>>()
+                    // Return pairs for this principal (with type!)
+                    let principal_id = principal.id();
+                    let principal_type = principal.principal_type();
+                    ids.into_iter().map(move |id| (principal_id, principal_type, id)).collect::<Vec<_>>()
                 })
                 .collect();
             let rayon_elapsed = t_rayon.elapsed();
