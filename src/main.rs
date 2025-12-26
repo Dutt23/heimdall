@@ -34,6 +34,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         bitmap_store,
         compute_engine,
+        default_response_format: config.server.default_response_format.clone(),
     };
 
     let app = Router::new()

@@ -4,7 +4,7 @@ Locust load test for authz-cache
 
 Usage:
     # Install locust
-    pip install locust
+    pip install locust msgpack
 
     # Run load test (Web UI)
     locust -f locustfile.py --host=http://localhost:5001
@@ -20,6 +20,7 @@ Usage:
 
 import time
 import random
+import msgpack
 from locust import HttpUser, task, between, events
 from locust.runners import MasterRunner
 
@@ -35,6 +36,16 @@ TEST_GRIDS = [9001, 9002, 9003]
 # Track results
 request_times = []
 pair_counts = []
+
+
+def parse_response(response):
+    """Parse response handling both JSON and MessagePack"""
+    if 'msgpack' in response.headers.get('Content-Type', ''):
+        data = msgpack.unpackb(response.content, raw=False)
+        return len(data[0]) if isinstance(data, list) and len(data) > 0 else 0
+    else:
+        data = response.json()
+        return len(data.get("pairs", []))
 
 
 @events.test_start.add_listener
@@ -118,18 +129,14 @@ class SmallScaleTest(HttpUser):
 
             if response.status_code == 200:
                 try:
-                    data = response.json()
-                    pairs = data.get("pairs", [])
-                    pair_count = len(pairs)
-
-                    # Track pair counts
+                    pair_count = parse_response(response)
                     pair_counts.append(pair_count)
 
                     # Validate response
                     if pair_count < 100:
-                        response.failure(f"Too few pairs: {pair_count} (expected ~732)")
+                        response.failure(f"Too few pairs: {pair_count} (expected ~542)")
                     elif pair_count > 2000:
-                        response.failure(f"Too many pairs: {pair_count} (expected ~732)")
+                        response.failure(f"Too many pairs: {pair_count} (expected ~542)")
                     else:
                         response.success()
 
@@ -142,24 +149,20 @@ class SmallScaleTest(HttpUser):
 class MediumScaleTest(HttpUser):
     """
     Medium scale load test
-    - 100 groups, 1000 collections
-    - Expected: ~1,945 pairs in ~200ms
+    - 10 groups, 1000 collections
+    - Expected: ~1,437 pairs
     """
 
-    wait_time = between(0.5, 1.0)  # 500-1000ms between requests
+    wait_time = between(0.5, 1.0)
 
     @task
     def compute_pairs_medium(self):
         """Test compute-pairs endpoint with medium data"""
 
-        # Note: Requires medium test data loaded in Redis
-        user_id = 742  # Medium test uses user 742
-        grid_id = 9001
-
         payload = {
             "tenant_id": TENANT_ID,
-            "subject_srn": f"user:u_{user_id}",
-            "resource_srn": f"grid:r_{grid_id}"
+            "subject_srn": f"user:u_{USER_ID}",
+            "resource_srn": f"grid:r_{GRID_ID}"
         }
 
         with self.client.post(
@@ -171,17 +174,14 @@ class MediumScaleTest(HttpUser):
 
             if response.status_code == 200:
                 try:
-                    data = response.json()
-                    pairs = data.get("pairs", [])
-                    pair_count = len(pairs)
-
+                    pair_count = parse_response(response)
                     pair_counts.append(pair_count)
 
                     # Validate response
-                    if pair_count < 500:
-                        response.failure(f"Too few pairs: {pair_count} (expected ~1,945)")
+                    if pair_count < 1000:
+                        response.failure(f"Too few pairs: {pair_count:,} (expected ~1,437)")
                     elif pair_count > 5000:
-                        response.failure(f"Too many pairs: {pair_count} (expected ~1,945)")
+                        response.failure(f"Too many pairs: {pair_count:,} (expected ~1,437)")
                     else:
                         response.success()
 
@@ -193,25 +193,21 @@ class MediumScaleTest(HttpUser):
 
 class LargeScaleTest(HttpUser):
     """
-    Large scale load test
-    - 50 groups, 5000 collections
-    - Expected: ~19,737 pairs in ~400ms
+    Large/Extra-large scale load test
+    - Handles both 13,301 pairs (large) and 52,600 pairs (extra-large)
     """
 
-    wait_time = between(1.0, 2.0)  # 1-2s between requests
+    wait_time = between(0.5, 1.0)
 
     @task
     def compute_pairs_large(self):
         """Test compute-pairs endpoint with large data"""
 
-        # Note: Requires large test data loaded in Redis
-        user_id = 742
-        grid_id = 9001
-
         payload = {
             "tenant_id": TENANT_ID,
-            "subject_srn": f"user:u_{user_id}",
-            "resource_srn": f"grid:r_{grid_id}"
+            "subject_srn": f"user:u_{USER_ID}",
+            "resource_srn": f"grid:r_{GRID_ID}",
+            "format": "json"  # Test JSON format
         }
 
         with self.client.post(
@@ -223,17 +219,14 @@ class LargeScaleTest(HttpUser):
 
             if response.status_code == 200:
                 try:
-                    data = response.json()
-                    pairs = data.get("pairs", [])
-                    pair_count = len(pairs)
-
+                    pair_count = parse_response(response)
                     pair_counts.append(pair_count)
 
-                    # Validate response
+                    # Validate response (flexible range for large and extra-large)
                     if pair_count < 10000:
-                        response.failure(f"Too few pairs: {pair_count} (expected ~19,737)")
-                    elif pair_count > 30000:
-                        response.failure(f"Too many pairs: {pair_count} (expected ~19,737)")
+                        response.failure(f"Too few pairs: {pair_count:,}")
+                    elif pair_count > 60000:
+                        response.failure(f"Too many pairs: {pair_count:,}")
                     else:
                         response.success()
 

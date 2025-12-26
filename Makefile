@@ -170,3 +170,6 @@ import requests; \
 resp = requests.post('http://localhost:5001/compute-pairs', json={'tenant_id': '123', 'subject_srn': 'user:u_742', 'resource_srn': 'grid:r_9001'}); \
 pairs = len(resp.json()['pairs']) if resp.status_code == 200 else 0; \
 print(f'✅ Service healthy - returned {pairs:,} pairs') if pairs > 0 else print('❌ Query failed')"
+
+verify-count: ## Verify pair count matches expected for extra-large dataset
+	python3 scripts/verify_pair_count.py

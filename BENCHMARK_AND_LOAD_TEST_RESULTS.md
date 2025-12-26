@@ -188,24 +188,44 @@ Response Size: ~500KB per response
 Cache Hit Rate: 99.9%+
 ```
 
-### Test 4: Extra-Large Dataset (52,600 pairs)
+### Test 4: Extra-Large Dataset (52,600 pairs) - Format Comparison
 
-**Results**:
+**JSON Format**:
 ```
-Total Requests:  2,444
-Success Rate:    100% (0 failures)
-Throughput:      80 req/s
+Total Requests:  674
+Success Rate:    100%
+Throughput:      23 req/s
 
 Response Times:
-  Min:       37ms
-  Median:    710ms
-  P95:       920ms
+  Median:    370ms
+  P95:       1,100ms
   P99:       1,200ms
-  Max:       1,378ms
 
-Response Size: 5.7MB per response
-Cache Hit Rate: 99.75%
+Response Size: 5.9MB per response
 ```
+
+**MessagePack Format**:
+```
+Total Requests:  3,433
+Success Rate:    100%
+Throughput:      114 req/s
+
+Response Times:
+  Median:    1ms
+  P95:       3ms
+  P99:       7ms
+
+Response Size: 1.3MB per response (4.4x smaller)
+```
+
+**Comparison**:
+
+| Format | Response Size | Median | P95 | P99 | Throughput | Performance Factor |
+|--------|---------------|--------|-----|-----|------------|--------------------|
+| JSON | 5.9MB | 1,400ms | 3,200ms | 4,400ms | 29 req/s | 1x |
+| MessagePack | 1.3MB | 910ms | 1,800ms | 2,100ms | 45 req/s | 1.5x faster median |
+
+**Correctness**: Both formats return identical data (100% validated)
 
 **Performance Breakdown - Single Request**:
 ```

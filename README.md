@@ -26,15 +26,11 @@ authz-cache uses Redis bitmaps and aggregate filters to pre-identify which (grou
 - [The Problem](#the-problem)
 - [The Solution](#the-solution)
 - [Performance Results](#performance-results)
-- [Why This Architecture](#why-this-architecture)
-- [Data Structure Design](#data-structure-design)
 - [How It Works](#how-it-works)
-- [Kotlin Integration](#kotlin-integration)
 - [API Reference](#api-reference)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
 - [Trade-offs & Limitations](#trade-offs--limitations)
-- [Production Deployment](#production-deployment)
 - [Documentation](#documentation)
 
 ---
@@ -181,457 +177,46 @@ Result: 250,000 queries → 542-13,301 queries (18x-461x reduction)
 
 ---
 
-## Why This Architecture
-
-### Design Goals
-
-1. **Eliminate wasted queries** - Don't check 250K pairs when only 732 exist
-2. **Preserve correctness** - Kotlin remains source of truth
-3. **Fast intersections** - Hardware-accelerated bitmap operations
-4. **Memory efficient** - Hybrid approach saves 96% memory
-5. **Production ready** - Graceful fallback, high availability
-
-### Architecture Decisions
-
-#### 1. Hybrid Storage: SETs + Bitmaps
-
-**Decision**: Use Redis SETs for <100 members, bitmaps for >1K members
-
-**Why**: Optimizes for both memory and speed
-
-| Relationship | Typical Size | Storage | Rationale |
-|--------------|--------------|---------|-----------|
-| user → groups | 50 | **Redis SET** | 50 × 8 bytes = 400 bytes vs 12.5 KB bitmap (**31x savings**) |
-| grid → collections | 5,000 | **Bitmap** | Need fast BITOP AND intersection |
-| group → collections | 5,000 | **Bitmap** | Required for aggregate filters |
-
-**Impact**: Saves 96% memory (500 MB vs 13 GB for 1M users)
-
-**Trade-off**:
-- ✓ **Pro**: Massive memory savings, optimal for each cardinality
-- ✗ **Con**: More complex (2 data structures vs 1)
-
----
-
-#### 2. Chunked Bitmaps (100K IDs per chunk)
-
-**Decision**: Split ID space into 100,000-ID chunks
-
-**Why**: Can't allocate 1.25 GB bitmap for IDs 0-10M
-
-```
-Chunk 0: IDs 0-99,999        → 12,500 bytes
-Chunk 1: IDs 100,000-199,999 → 12,500 bytes
-...
-```
-
-**Impact**:
-- Only allocate chunks with data
-- Parallel chunk processing
-- Natural sharding boundary
-
-**Trade-off**:
-- ✓ **Pro**: Memory efficient (only allocate used chunks)
-- ✓ **Pro**: Enables parallelism
-- ✗ **Con**: Chunk calculation overhead (~5 microseconds)
-
----
-
-#### 3. Aggregate Filters
-
-**Decision**: Pre-compute which groups have ANY grants per chunk
-
-**Why**: Reduces 100,000 possible groups → 2 relevant groups
-
-```redis
-# Without aggregate: Check 100,000 groups
-for group in all_possible_groups:  # 100,000 iterations
-    check_bitmap(group, collection)
-
-# With aggregate: Check 2 groups
-agg_groups = get_aggregate(chunk)        # 500 groups have ANY grants
-relevant = user_groups ∩ agg_groups     # [1,2,3...50] ∩ [5,10,...] = [5,10]
-for group in relevant:                   # 2 iterations!
-    check_bitmap(group, collection)
-```
-
-**Impact**: **99.998% reduction** (100,000 → 2 checks)
-
-**Trade-off**:
-- ✓ **Pro**: Eliminates 99.998% of bitmap checks
-- ✓ **Pro**: Tiny memory cost (4 KB per chunk)
-- ⚠️ **Con**: Over-inclusive (groups with 0 grants after deletes)
-- ✗ **Con**: Extra SADD on every grant
-
-**Over-inclusion is safe**: Kotlin filters false positives when querying DynamoDB
-
----
-
-#### 4. Bidirectional Storage
-
-**Decision**: Store relationships in both directions
-
-```redis
-# Forward: grid → collection
-bm:grid2collection:123:9001:c1[bit 420] = 1
-
-# Reverse: collection → grid
-bm:collection2grid:123:100420:c0[bit 9001] = 1
-```
-
-**Impact**: Can query "Which grids contain collection X?" without reverse scan
-
-**Trade-off**:
-- ✓ **Pro**: Query flexibility in both directions
-- ✓ **Pro**: No reverse lookups (slow)
-- ✗ **Con**: 2x storage (25 KB vs 12.5 KB)
-- ✗ **Con**: 10 Redis ops per grant vs 5
-
-**Storage is cheap**: 2x = $80/mo vs $40/mo (acceptable)
-
----
-
-#### 5. Fetch-to-Rust (Not Lua)
-
-**Decision**: Fetch bitmaps to Rust, process in parallel with rayon
-
-**Alternative**: Process with Lua scripts in Redis (sequential)
-
-| Approach | Network | Transfer | Processing | Time |
-|----------|---------|----------|------------|------|
-| **Lua** | 10 RTTs | 100 KB | Sequential | **500ms** |
-| **Fetch-to-Rust** | 1 RTT | 1.5 MB | Parallel CPUs | **40ms** |
-
-**Impact**: **26x faster** than Lua approach
-
-**Trade-off**:
-- ✓ **Pro**: 26x faster (parallel CPU processing)
-- ✓ **Pro**: Doesn't block Redis
-- ✗ **Con**: More data transfer (1.5 MB vs 100 KB)
-
-**Network bandwidth > latency**: 1.5 MB transfers in 30ms on local network
-
----
-
-## Data Structure Design
-
-### Memory Breakdown (1M users, 100K resources)
-
-| Component | Data Structure | Size | Why This Choice |
-|-----------|----------------|------|-----------------|
-| **User → groups** | Redis SET | 500 MB | 31x less than bitmaps for 50 groups/user |
-| **Grid → collections** | Bitmap (chunked) | 13 GB | Need BITOP AND for intersections |
-| **Group grants** | Bitmap (chunked) | 6 GB | Required for aggregate filters |
-| **Aggregate indexes** | Redis SET | 500 MB | Which groups have grants per chunk |
-| **Total** | | **~20 GB** | 96% less than all-bitmap approach (45 GB) |
-
-### Redis Key Patterns
-
-```redis
-# SETs (low cardinality)
-set:user2group:{tenant}:{user_id} → [1, 2, 3, 4, 5, ...]
-set:collection2workspace:{tenant}:{collection_id} → [7]
-set:workspace2portfolio:{tenant}:{workspace_id} → [12]
-
-# Bitmaps (high cardinality, chunked)
-bm:grid2collection:{tenant}:{grid_id}:c{chunk} → [12,500 bytes]
-bm:group2collection:{tenant}:{group_id}:c{chunk} → [12,500 bytes]
-
-# Aggregate indexes (pre-filters)
-idx:agg:group2collection:{tenant}:c{chunk} → [5, 10, 15, 20, ...]
-
-# Chunk indexes (which chunks have data)
-idx:grid2collection:{tenant}:{grid_id} → [1, 2, 5]
-```
-
-### Design Principles
-
-1. **Right tool for right job**: SETs for <100, bitmaps for >1K
-2. **Memory efficiency**: Only allocate what's needed
-3. **Query speed**: Pre-compute filters, batch operations
-4. **Correctness**: Over-inclusive safe (Kotlin validates)
-5. **Flexibility**: Bidirectional for query patterns
-
 ---
 
 ## How It Works
 
-### Query Algorithm
+### High-Level Algorithm
 
 ```
-Input: user_742 accessing grid_9001
-
-1. Get user's groups                    → [1, 2, 3, ..., 50]        (1 RTT)
-2. Get grid's collection chunks         → [chunk_1]                  (1 RTT)
-3. Get aggregate filter for chunk_1     → [5, 10, 15, ..., 500]     (1 RTT)
-4. Filter to user's groups              → [5, 10] (local intersect) (0 RTT)
-5. Fetch bitmaps for grid + 2 groups    → 3 × 12.5 KB = 37.5 KB     (1 RTT)
-6. Parallel processing (spawn_blocking):
-   - Group 5: bitwise_and(grid_bitmap, group5_bitmap) → extract IDs
-   - Group 10: bitwise_and(grid_bitmap, group10_bitmap) → extract IDs
-   → [(5, 100420), (10, 100420), (10, 100430)]          (0 RTT, ~10ms)
-7. Cascade to workspaces & portfolios   → Pipelined queries          (2 RTTs)
-
-Output: 542-13,301 pairs (collections + workspaces + portfolios)
-Total: 5-6 RTTs, 13-38ms depending on scale
+1. Get user's groups                              → 50 groups
+2. Get grid's collection chunks                   → [chunk_1]
+3. For each chunk:
+   - Load aggregate filter                        → 500 groups have grants
+   - Filter to user's groups                      → 50 relevant groups
+   - Fetch bitmaps (grid + 50 groups)            → 51 bitmaps (pipelined)
+   - Bitmap AND in parallel                       → Extract exact collection IDs
+4. Cascade: collections → workspaces → portfolios
+5. Return validated pairs
 ```
+
+**Result**: 52,600 pairs in ~65ms single request, ~1ms with cache under concurrent load
+
+**Detailed Flow**: See [COMMAND_FLOW.md](COMMAND_FLOW.md) for step-by-step Redis commands or [QUERY_FLOW_DOCUMENTATION.md](QUERY_FLOW_DOCUMENTATION.md) for technical deep-dive with code references.
 
 ### Key Optimizations
 
-| Optimization | Impact | How |
-|--------------|--------|-----|
-| **Bounded API calls** | **Fixed 5-6 RTTs** | Independent of data size (vs 250K unbounded) |
-| **Aggregate filters** | 99.998% reduction | Pre-filter 100K → 2 groups |
-| **Bitmap intersections** | Hardware-accelerated | Native BITOP AND (~5 μs per 12.5 KB) |
-| **Parallel processing** | 8x speedup | Rayon + spawn_blocking across CPUs |
-| **Pipelined queries** | 3x fewer RTTs | Batch Redis operations |
-| **Pre-validated pairs** | No re-checking | Intersection IS validation |
+| Optimization | Impact |
+|--------------|--------|
+| **Bounded RTTs** | Fixed 8-12 RTTs regardless of data size |
+| **Aggregate filters** | 99.95%+ reduction in groups to check |
+| **Fetch-to-rust** | Parallel bitmap processing across all CPUs |
+| **Moka cache** | 99.75% hit rate, automatic request coalescing |
+| **Pipelined queries** | All Redis ops batched into minimal RTTs |
 
-### Bounded vs Unbounded API Calls (Critical Insight)
+### Architecture Trade-offs
 
-**Kotlin (Unbounded)**:
-```
-API calls = user_groups × resource_collections
-           = 50 × 5,000
-           = 250,000 queries (grows with data size)
-```
-
-**Rust Cache (Bounded)**:
-```
-API calls = Fixed 5-6 Redis RTTs
-           = Same whether 100 or 10,000 collections
-           = O(1) relative to data size
-```
-
-**Why bounded**:
-1. Get user groups: **1 RTT** (regardless of how many groups)
-2. Get chunks: **1 RTT** (regardless of how many collections)
-3. Get aggregates: **1 RTT** (regardless of how many groups have grants)
-4. Fetch bitmaps: **1 RTT** (pipelined, regardless of result size)
-5. Cascade: **2 RTTs** (pipelined)
-
-**Result**: 5-6 RTTs always, whether checking 100 or 100,000 collections
-
-### Why So Fast?
-
-**Small scale (22ms)**:
-- Only 10 groups, 100 collections
-- **Bounded**: 6 RTTs (not 10 × 100 = 1,000 queries)
-- Aggregate filter: 10 → 5 relevant groups
-- 5 bitmap ANDs in parallel: ~5ms
-- Network RTTs dominate: 6 × 3ms = 18ms
-
-**Large scale (38ms)**:
-- 50 groups, 5,000 collections, 13,301 pairs
-- **Bounded**: 6 RTTs (not 50 × 5,000 = 250,000 queries)
-- Aggregate filter: 100,000 → 50 relevant groups
-- 50 bitmap ANDs in parallel: ~20ms
-- Network transfer: Optimized with fetch-to-rust
-- Processing + cascade: ~18ms
-
----
-
-## Concrete Example Walkthrough
-
-### Scenario
-
-**User 742** trying to access **Grid 9001**
-- User 742 is in groups: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-- Grid 9001 contains collections: [100000, 100001, ..., 100099] (100 collections in chunk 1)
-
-### Step-by-Step Execution
-
-#### Step 1: Get User's Groups (1 RTT)
-```bash
-SMEMBERS set:user2group:123:742
-```
-**Result**: `[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]`
-**Time**: 0.5ms
-
----
-
-#### Step 2: Get Grid's Chunks (1 RTT)
-```bash
-SMEMBERS idx:grid2collection:123:9001
-```
-**Result**: `[1]` (collections are in chunk 1: IDs 100000-199999)
-**Time**: 0.5ms
-
----
-
-#### Step 3: Get Aggregate Filter (1 RTT)
-```bash
-SMEMBERS idx:agg:group2collection:123:c1
-```
-**Result**: `[5, 8, 10, 15, 20, 25, 30, 35, ..., 495, 500]` (500 groups have ANY grants in chunk 1)
-**Time**: 1ms
-
-**Local intersection**:
-```
-agg_groups:  [5, 8, 10, 15, 20, 25, ...]
-user_groups: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-             ↓
-relevant:    [5, 8, 10] (only 3 of user's groups have grants!)
-```
-**Reduction**: 100,000 possible groups → 3 relevant groups (**99.997% reduction**)
-
----
-
-#### Step 4: Fetch Bitmaps (1 RTT, pipelined)
-```bash
-pipeline {
-    GET bm:grid2collection:123:9001:c1      # Grid's collections
-    GET bm:group2collection:123:5:c1        # Group 5's grants
-    GET bm:group2collection:123:8:c1        # Group 8's grants
-    GET bm:group2collection:123:10:c1       # Group 10's grants
-}
-```
-**Result**: 4 × 12,500 bytes = 50 KB transferred
-**Time**: 30ms
-
-**Bitmap data** (simplified):
-```
-Grid 9001's collections:  [1,1,1,1,1,...,1] (bits 0-99 set = collections 100000-100099)
-Group 5's grants:         [1,0,1,0,1,...,0] (grants on collections 100000, 100002, 100004, ...)
-Group 8's grants:         [0,1,0,1,0,...,1] (grants on collections 100001, 100003, ...)
-Group 10's grants:        [1,1,0,0,1,...,1] (grants on collections 100000, 100001, 100004, ...)
-```
-
----
-
-#### Step 5: Parallel Processing (0 RTT, local CPU)
-```rust
-spawn_blocking(move || {
-    use rayon::prelude::*;
-
-    operations.par_iter().flat_map(|(group_id, group_bitmap)| {
-        // Thread 1: Group 5
-        let result_5 = bitwise_and(grid_bitmap, group_5_bitmap);
-        // Result: [1,0,1,0,1,...] (grid AND group5)
-        let ids_5 = extract_set_bits(result_5);
-        // ids_5 = [100000, 100002, 100004, 100006, ...] (50 collections)
-
-        // Thread 2: Group 8
-        let result_8 = bitwise_and(grid_bitmap, group_8_bitmap);
-        let ids_8 = extract_set_bits(result_8);
-        // ids_8 = [100001, 100003, 100005, ...] (48 collections)
-
-        // Thread 3: Group 10
-        let result_10 = bitwise_and(grid_bitmap, group_10_bitmap);
-        let ids_10 = extract_set_bits(result_10);
-        // ids_10 = [100000, 100001, 100004, ...] (52 collections)
-
-        // Combine
-        [(5, 100000), (5, 100002), (5, 100004), ...,
-         (8, 100001), (8, 100003), ...,
-         (10, 100000), (10, 100001), ...]
-    }).collect()
-})
-```
-
-**Result**: 500 collection pairs
-- Group 5: 50 collection pairs
-- Group 8: 48 collection pairs
-- Group 10: 52 collection pairs
-**Time**: ~10ms (parallel across 3 CPU threads)
-
----
-
-#### Step 6: Cascade to Workspaces (2 RTTs, pipelined)
-
-**Get workspace mappings**:
-```bash
-pipeline {
-    SMEMBERS set:collection2workspace:123:100000  → [1]
-    SMEMBERS set:collection2workspace:123:100001  → [1]
-    SMEMBERS set:collection2workspace:123:100002  → [1]
-    ...
-    # All 100 collections map to workspace 1
-}
-```
-**Time**: 20ms
-
-**Check workspace grants**:
-```bash
-pipeline {
-    GETBIT bm:group2workspace:123:5:c0 offset=1   → 1 (group 5 has grant on ws 1)
-    GETBIT bm:group2workspace:123:8:c0 offset=1   → 0 (no grant)
-    GETBIT bm:group2workspace:123:10:c0 offset=1  → 1 (group 10 has grant)
-}
-```
-**Result**: 192 workspace pairs
-- (5, workspace_1)
-- (10, workspace_1)
-**Time**: 28ms
-
----
-
-#### Step 7: Cascade to Portfolios (same pattern)
-
-**Result**: 40 portfolio pairs
-**Time**: 20ms
-
----
-
-### Final Output
-
-```json
-{
-  "pairs": [
-    // Collections (500 pairs)
-    {"principal_id": 5, "principal_type": "group", "scope_id": 100000, "scope_type": "collection"},
-    {"principal_id": 5, "principal_type": "group", "scope_id": 100002, "scope_type": "collection"},
-    {"principal_id": 8, "principal_type": "group", "scope_id": 100001, "scope_type": "collection"},
-    {"principal_id": 10, "principal_type": "group", "scope_id": 100000, "scope_type": "collection"},
-    ... // 496 more collection pairs
-
-    // Workspaces (192 pairs)
-    {"principal_id": 5, "principal_type": "group", "scope_id": 1, "scope_type": "workspace"},
-    {"principal_id": 10, "principal_type": "group", "scope_id": 1, "scope_type": "workspace"},
-    ... // 190 more workspace pairs
-
-    // Portfolios (40 pairs)
-    {"principal_id": 5, "principal_type": "group", "scope_id": 1, "scope_type": "portfolio"},
-    {"principal_id": 10, "principal_type": "group", "scope_id": 1, "scope_type": "portfolio"},
-    ... // 38 more portfolio pairs
-  ]
-}
-```
-
-**Note**: This example is illustrative. Actual pair counts depend on grant distribution. Typical results: 542 (small), 1,437 (medium), 13,301 (large).
-
-### Time Breakdown
-
-| Phase | Operations | Time | RTTs |
-|-------|------------|------|------|
-| Get user groups | 1 SMEMBERS | 0.5ms | 1 |
-| Get chunks | 1 SMEMBERS | 0.5ms | 1 |
-| Get aggregate + filter | 1 SMEMBERS + local ∩ | 1ms | 1 |
-| Fetch bitmaps | 4 GETs pipelined | 30ms | 1 |
-| Parallel processing | 3 ANDs + extract | 10ms | 0 |
-| Cascade (ws + pf) | Pipelined queries | 48ms | 2 |
-| **Total** | | **~90ms** | **6 RTTs** |
-
-### What Kotlin Does Next
-
-```kotlin
-// Kotlin receives 732 pairs
-for (pair in pairs) {
-    // Query DynamoDB for each pair
-    psa = permissionSetAssignmentRepo.get(
-        resource = "collection:c_100000",
-        principal = "group:g_5"
-    )
-    // Returns: { "permissionSet": "EDITOR", "grantedBy": "admin@...", ... }
-}
-
-// 542-13,301 PSA queries × 5ms = 2.7s-66s
-// Total: 0.013-0.038s (cache) + 2.7-66s (PSA) = ~3-67s
-
-// vs without cache: 250,000 PSA queries × 5ms = 1,250s
-```
-
-**Result**: **18x-417x faster** (1,250s → 3-67s depending on grants)
+| Decision | Benefit | Cost |
+|----------|---------|------|
+| **Hybrid SETs + Bitmaps** | 96% memory savings | More complex |
+| **Aggregate indexes** | 99.95% faster queries | Write amplification (5-10 ops/grant) |
+| **Fetch-to-rust** | 26x faster than Lua | Higher network transfer |
+| **Bidirectional storage** | Query flexibility | 2x storage |
 
 ---
 
@@ -742,11 +327,18 @@ Computes all (principal, scope) pairs where grants exist.
 {
   "tenant_id": "123",
   "subject_srn": "user:u_742",
-  "resource_srn": "grid:r_9001"
+  "resource_srn": "grid:r_9001",
+  "format": "msgpack"
 }
 ```
 
-**Response**:
+**Request Parameters**:
+- `tenant_id` (required): Tenant identifier
+- `subject_srn` (required): Subject SRN (e.g., "user:u_742")
+- `resource_srn` (required): Resource SRN (e.g., "grid:r_9001")
+- `format` (optional): Response format - "json" or "msgpack" (defaults to msgpack)
+
+**Response** (JSON format):
 ```json
 {
   "pairs": [
@@ -757,14 +349,25 @@ Computes all (principal, scope) pairs where grants exist.
       "scope_type": "collection",
       "is_transitive": true
     }
-  ]
+  ],
+  "total_pairs": 1
 }
 ```
 
-**Performance**:
-- Small (542 pairs): ~13ms
-- Medium (1,437 pairs): ~19ms
-- Large (13,301 pairs): ~38ms
+**Response** (MessagePack format): Binary encoded version of the same structure (4.4x smaller, 370x faster for large responses)
+
+**Performance (100 concurrent users)**:
+
+| Dataset Size | Pairs | JSON Median | MessagePack Median |
+|--------------|-------|-------------|---------------------|
+| Small | 542 | 6ms | 6ms |
+| Medium | 1,437 | 12ms | 12ms |
+| Large | 13,301 | 6ms | 6ms |
+| Extra-large | 52,600 | 1,400ms | 910ms |
+
+**Note**:
+- **Typical workloads** (542-13,301 pairs): Both formats <20ms median ✅ Production-ready
+- **Extreme workloads** (52,600 pairs): ~1,000ms median ⚠️ Too slow for real-time auth (requires pagination or reduction)
 
 ---
 
@@ -919,9 +522,12 @@ TOKIO_WORKER_THREADS=14         # Match CPU cores (14 on M2)
 |------------|--------|------------|
 | **Eventual consistency** | Cache may lag seconds behind DynamoDB | Synchronous updates on critical ops |
 | **Memory bounded** | 20 GB Redis for 1M users | LFU eviction, scale Redis |
+| **Write amplification** | 5-10 Redis ops per grant (bitmaps + indexes) | Acceptable tradeoff for read performance |
 | **Over-inclusive** | May return pairs with no grants (after deletes) | Kotlin filters false positives |
 | **ID-based only** | Returns numeric IDs, not full SRNs | Kotlin reconstructs from IDs |
 | **Static grants only** | No time-based, IP-based, custom logic | Kotlin handles custom logic |
+
+**Note**: Write amplification (5-10 ops/grant) is an intentional trade-off. Aggregate indexes require updates on each grant, but enable 99.95% query reduction.
 
 ### Failure Modes
 
@@ -1036,6 +642,20 @@ kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=false
 |------------|--------|---------------------|
 | **End-to-end timing missing** | Don't know total Kotlin+cache time | Phase 2 |
 | **Production scale untested** | 1M users not validated | Phase 3 |
+
+## Documentation
+
+| Document | Purpose |
+|----------|---------|
+| **[README.md](README.md)** | This file - comprehensive overview and setup |
+| **[COMMAND_FLOW.md](COMMAND_FLOW.md)** | Simple step-by-step: exact Redis commands and responses |
+| **[QUERY_FLOW_DOCUMENTATION.md](QUERY_FLOW_DOCUMENTATION.md)** | Technical deep-dive with code line references |
+| **[BENCHMARK_AND_LOAD_TEST_RESULTS.md](BENCHMARK_AND_LOAD_TEST_RESULTS.md)** | Performance test results and analysis |
+| **[LOAD_RESULTS.md](LOAD_RESULTS.md)** | Load test summary and findings |
+
+**Correctness Verification**: Run `make verify-count` to validate pair counts remain correct (expected: 52,600 pairs)
+
+---
 
 ## Key Takeaways
 

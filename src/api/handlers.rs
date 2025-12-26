@@ -12,6 +12,7 @@ use tracing::error;
 pub struct AppState {
     pub bitmap_store: Arc<BitmapStore>,
     pub compute_engine: Arc<ComputeEngine>,
+    pub default_response_format: String,
 }
 
 pub async fn health_check() -> impl IntoResponse {

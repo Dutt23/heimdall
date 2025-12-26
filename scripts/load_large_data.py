@@ -13,7 +13,15 @@ USER_ID = 742
 GRID_ID = 9001
 
 def load_large_data():
-    """Load large test data: 50 groups, 5000 collections"""
+    """
+    Load large test data: 50 groups, 5000 collections
+
+    EXPECTED QUERY RESULT for user:u_742 accessing grid:r_9001:
+    - 50,000 collection pairs (5,000 collections × 10 grants each)
+    - 2,500 workspace pairs (500 workspaces × 5 grants each)
+    - 100 portfolio pairs (10 portfolios × 10 grants each)
+    - TOTAL: 52,600 pairs (CONSTANT - do not change)
+    """
     print("="*70)
     print("LOADING LARGE TEST DATA")
     print("="*70)
@@ -23,6 +31,8 @@ def load_large_data():
     print(f"  - ~25,000 grants (10 groups per collection)")
     print(f"  - User {USER_ID} in all 50 groups")
     print(f"  - Grid {GRID_ID} contains all 5,000 collections")
+    print(f"\n  EXPECTED QUERY RESULT: 52,600 pairs")
+    print(f"    (50,000 collections + 2,500 workspaces + 100 portfolios)")
     print()
 
     random.seed(42)

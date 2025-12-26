@@ -64,10 +64,8 @@ impl RedisWrapper {
     }
 
     /// Get multiple bitmaps (with caching and deduplication)
-    /// Fetches all keys in PARALLEL for maximum performance
+    /// Uses Redis pipelining for cache misses
     pub async fn get_bitmaps(&self, keys: &[String]) -> Result<HashMap<String, Arc<[u8]>>> {
-        use futures::future::join_all;
-
         // Deduplicate keys
         let unique_keys: Vec<String> = {
             let mut seen = std::collections::HashSet::new();
@@ -76,24 +74,35 @@ impl RedisWrapper {
 
         info!("get_bitmaps: {} keys ({} unique)", keys.len(), unique_keys.len());
 
-        // Fetch ALL keys in PARALLEL (Moka handles deduplication per key)
-        let futures: Vec<_> = unique_keys
-            .iter()
-            .map(|key| {
-                let key_clone = key.clone();
-                async move {
-                    let result = self.get_bitmap(&key_clone).await;
-                    (key_clone, result)
-                }
-            })
-            .collect();
-
-        let fetch_results = join_all(futures).await;
-
-        // Collect results
+        // Check cache for all keys first
         let mut results = HashMap::new();
-        for (key, result) in fetch_results {
-            results.insert(key, result?);
+        let mut cache_misses = Vec::new();
+
+        for key in &unique_keys {
+            if let Some(cached) = self.cache.get(key).await {
+                results.insert(key.clone(), cached);
+            } else {
+                cache_misses.push(key.clone());
+            }
+        }
+
+        if !cache_misses.is_empty() {
+            info!("Cache misses: {} keys, fetching with pipeline", cache_misses.len());
+
+            // Fetch all misses with ONE pipelined Redis call
+            let mut conn = self.pool.get().await?;
+            let mut pipe = redis::pipe();
+            for key in &cache_misses {
+                pipe.get(key);
+            }
+            let fetched: Vec<Vec<u8>> = pipe.query_async(&mut *conn).await?;
+
+            // Store in cache and results
+            for (key, data) in cache_misses.iter().zip(fetched) {
+                let arc_data: Arc<[u8]> = Arc::from(data.into_boxed_slice());
+                self.cache.insert(key.clone(), arc_data.clone()).await;
+                results.insert(key.clone(), arc_data);
+            }
         }
 
         Ok(results)

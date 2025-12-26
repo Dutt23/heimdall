@@ -12,6 +12,7 @@ pub struct Config {
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
+    pub default_response_format: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -68,6 +69,8 @@ impl Config {
                 port: env::var("SERVER_PORT")
                     .unwrap_or_else(|_| "8080".to_string())
                     .parse()?,
+                default_response_format: env::var("DEFAULT_RESPONSE_FORMAT")
+                    .unwrap_or_else(|_| "json".to_string()),
             },
             redis: RedisConfig {
                 url: env::var("REDIS_URL")
