@@ -36,6 +36,9 @@ TEST_GRIDS = [9001, 9002, 9003]
 # Track results
 request_times = []
 pair_counts = []
+server_times = []
+network_times = []
+payload_sizes = []
 
 
 def parse_response(response):
@@ -51,6 +54,14 @@ def parse_response(response):
 @events.test_start.add_listener
 def on_test_start(environment, **kwargs):
     """Called when test starts"""
+    # Reset metrics for new test
+    global request_times, pair_counts, server_times, network_times, payload_sizes
+    request_times.clear()
+    pair_counts.clear()
+    server_times.clear()
+    network_times.clear()
+    payload_sizes.clear()
+
     print("\n" + "="*70)
     print("LOAD TEST STARTING")
     print("="*70)
@@ -93,6 +104,23 @@ def on_test_stop(environment, **kwargs):
         print(f"  Min: {min(pair_counts)}")
         print(f"  Max: {max(pair_counts)}")
 
+    if server_times and network_times:
+        avg_server = sum(server_times) / len(server_times)
+        avg_network = sum(network_times) / len(network_times)
+        avg_total = sum(request_times) / len(request_times) if request_times else 0
+        print(f"\nTiming Breakdown:")
+        print(f"  Average server processing: {avg_server:.1f}ms")
+        print(f"  Average network/client: {avg_network:.1f}ms")
+        print(f"  Average total: {avg_total:.1f}ms")
+        print(f"  Server %: {(avg_server/avg_total*100) if avg_total > 0 else 0:.1f}%")
+        print(f"  Network %: {(avg_network/avg_total*100) if avg_total > 0 else 0:.1f}%")
+
+    if payload_sizes:
+        avg_size = sum(payload_sizes) / len(payload_sizes)
+        print(f"\nPayload Size:")
+        print(f"  Average: {avg_size/1024/1024:.2f}MB")
+        print(f"  Total transferred: {sum(payload_sizes)/1024/1024:.2f}MB")
+
     print("\n" + "="*70 + "\n")
 
 
@@ -110,9 +138,9 @@ class SmallScaleTest(HttpUser):
     def compute_pairs_small(self):
         """Test compute-pairs endpoint with small data"""
 
-        # Vary user/grid for more realistic load
-        user_id = random.choice(TEST_USERS)
-        grid_id = random.choice(TEST_GRIDS)
+        # Use fixed IDs to match loaded data
+        user_id = USER_ID
+        grid_id = GRID_ID
 
         payload = {
             "tenant_id": TENANT_ID,
@@ -131,6 +159,17 @@ class SmallScaleTest(HttpUser):
                 try:
                     pair_count = parse_response(response)
                     pair_counts.append(pair_count)
+
+                    # Capture timing metrics from headers
+                    server_time = float(response.headers.get('x-processing-time-ms', 0))
+                    total_time = response.elapsed.total_seconds() * 1000
+                    network_time = total_time - server_time
+                    payload_size = int(response.headers.get('x-payload-size-bytes', 0))
+
+                    server_times.append(server_time)
+                    network_times.append(network_time)
+                    request_times.append(total_time)
+                    payload_sizes.append(payload_size)
 
                     # Validate response
                     if pair_count < 100:
@@ -177,11 +216,23 @@ class MediumScaleTest(HttpUser):
                     pair_count = parse_response(response)
                     pair_counts.append(pair_count)
 
+                    # Capture timing metrics from headers
+                    server_time = float(response.headers.get('x-processing-time-ms', 0))
+                    total_time = response.elapsed.total_seconds() * 1000
+                    network_time = total_time - server_time
+                    payload_size = int(response.headers.get('x-payload-size-bytes', 0))
+
+                    server_times.append(server_time)
+                    network_times.append(network_time)
+                    request_times.append(total_time)
+                    payload_sizes.append(payload_size)
+
                     # Validate response
-                    if pair_count < 1000:
-                        response.failure(f"Too few pairs: {pair_count:,} (expected ~1,437)")
-                    elif pair_count > 5000:
-                        response.failure(f"Too many pairs: {pair_count:,} (expected ~1,437)")
+                    # Medium uses 100 groups → ~11,000 pairs
+                    if pair_count < 9000:
+                        response.failure(f"Too few pairs: {pair_count:,} (expected ~11,000)")
+                    elif pair_count > 13000:
+                        response.failure(f"Too many pairs: {pair_count:,} (expected ~11,000)")
                     else:
                         response.success()
 
@@ -222,11 +273,23 @@ class LargeScaleTest(HttpUser):
                     pair_count = parse_response(response)
                     pair_counts.append(pair_count)
 
+                    # Capture timing metrics from headers
+                    server_time = float(response.headers.get('x-processing-time-ms', 0))
+                    total_time = response.elapsed.total_seconds() * 1000
+                    network_time = total_time - server_time
+                    payload_size = int(response.headers.get('x-payload-size-bytes', 0))
+
+                    server_times.append(server_time)
+                    network_times.append(network_time)
+                    request_times.append(total_time)
+                    payload_sizes.append(payload_size)
+
                     # Validate response (flexible range for large and extra-large)
-                    if pair_count < 10000:
-                        response.failure(f"Too few pairs: {pair_count:,}")
-                    elif pair_count > 60000:
-                        response.failure(f"Too many pairs: {pair_count:,}")
+                    # Large: 13,301 pairs, Extra-large: 52,600 pairs
+                    if pair_count < 12000:
+                        response.failure(f"Too few pairs: {pair_count:,} (expected 13K or 53K)")
+                    elif pair_count > 54000:
+                        response.failure(f"Too many pairs: {pair_count:,} (expected 13K or 53K)")
                     else:
                         response.success()
 

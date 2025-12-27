@@ -14,11 +14,7 @@
 ///    Pattern: `idx:{subject_type}2{resource_type}:{tenant}:{subject_id}`
 ///    Example: `idx:group2collection:123:10` → SET{1, 2, 5} (has grants in chunks 1, 2, 5)
 ///
-/// 4. Aggregate filter bitmaps (for grants only - tracks which subjects have ANY grant in chunk)
-///    Pattern: `bm:agg:{subject_type}2{resource_type}:{tenant}:c{chunk}`
-///    Example: `bm:agg:group2collection:123:c1` → bitmap where bit 10 = group 10 has some grant
-///
-/// 5. Aggregate index SETs (tracks which subjects are in aggregate - NO SCANNING!)
+/// 4. Aggregate index SETs (tracks which subjects have grants in chunk - NO SCANNING!)
 ///    Pattern: `idx:agg:{subject_type}2{resource_type}:{tenant}:c{chunk}`
 ///    Example: `idx:agg:group2collection:123:c1` → SET{10, 20, 30} (groups with grants)
 ///
@@ -46,21 +42,6 @@ impl BitmapKeys {
         format!(
             "bm:{}2{}:{}:{}:c{}",
             subject_type, resource_type, tenant, subject_id, chunk
-        )
-    }
-
-    /// Get aggregate filter key for a chunk
-    /// Example: bm:agg:group2collection:123:c1
-    /// Stores which subjects have ANY relationship to resources in this chunk
-    pub fn aggregate(
-        subject_type: &str,
-        resource_type: &str,
-        tenant: &str,
-        chunk: u32,
-    ) -> String {
-        format!(
-            "bm:agg:{}2{}:{}:c{}",
-            subject_type, resource_type, tenant, chunk
         )
     }
 
@@ -111,11 +92,11 @@ mod tests {
         let bm_key = BitmapKeys::bitmap("group", "collection", "123", 10, 1);
         assert_eq!(bm_key, "bm:group2collection:123:10:c1");
 
-        let agg_key = BitmapKeys::aggregate("group", "collection", "123", 1);
-        assert_eq!(agg_key, "bm:agg:group2collection:123:c1");
-
         let idx_key = BitmapKeys::index("group", "collection", "123", 10);
         assert_eq!(idx_key, "idx:group2collection:123:10");
+
+        let agg_idx_key = BitmapKeys::aggregate_index("group", "collection", "123", 1);
+        assert_eq!(agg_idx_key, "idx:agg:group2collection:123:c1");
     }
 
     #[test]

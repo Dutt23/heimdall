@@ -1,5 +1,7 @@
 use redis::Pipeline;
 
+use super::keys::BitmapKeys;
+
 /// Entity information (type, ID, chunk, offset)
 pub struct EntityInfo {
     pub entity_type: String,
@@ -92,38 +94,40 @@ impl Relationship for SetContainmentRelationship {
 impl Relationship for ContainmentRelationship {
     fn queue_add(&self, pipe: &mut Pipeline, ctx: &RelationshipContext) {
         // Forward
-        let fwd_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.subject.id, ctx.resource.chunk
+        let fwd_key = BitmapKeys::bitmap(
+            &ctx.subject.entity_type, &ctx.resource.entity_type, ctx.tenant,
+            ctx.subject.id, ctx.resource.chunk
         );
         pipe.setbit(&fwd_key, ctx.resource.offset as usize, true);
-        pipe.sadd(
-            format!("idx:{}2{}:{}:{}", ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.subject.id),
-            ctx.resource.chunk,
+
+        let fwd_idx = BitmapKeys::index(
+            &ctx.subject.entity_type, &ctx.resource.entity_type, ctx.tenant, ctx.subject.id
         );
+        pipe.sadd(&fwd_idx, ctx.resource.chunk);
 
         // Reverse
-        let rev_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.resource.id, ctx.subject.chunk
+        let rev_key = BitmapKeys::bitmap(
+            &ctx.resource.entity_type, &ctx.subject.entity_type, ctx.tenant,
+            ctx.resource.id, ctx.subject.chunk
         );
         pipe.setbit(&rev_key, ctx.subject.offset as usize, true);
-        pipe.sadd(
-            format!("idx:{}2{}:{}:{}", ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.resource.id),
-            ctx.subject.chunk,
+
+        let rev_idx = BitmapKeys::index(
+            &ctx.resource.entity_type, &ctx.subject.entity_type, ctx.tenant, ctx.resource.id
         );
+        pipe.sadd(&rev_idx, ctx.subject.chunk);
     }
 
     fn queue_remove(&self, pipe: &mut Pipeline, ctx: &RelationshipContext) {
-        let fwd_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.subject.id, ctx.resource.chunk
+        let fwd_key = BitmapKeys::bitmap(
+            &ctx.subject.entity_type, &ctx.resource.entity_type, ctx.tenant,
+            ctx.subject.id, ctx.resource.chunk
         );
         pipe.setbit(&fwd_key, ctx.resource.offset as usize, false);
 
-        let rev_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.resource.id, ctx.subject.chunk
+        let rev_key = BitmapKeys::bitmap(
+            &ctx.resource.entity_type, &ctx.subject.entity_type, ctx.tenant,
+            ctx.resource.id, ctx.subject.chunk
         );
         pipe.setbit(&rev_key, ctx.subject.offset as usize, false);
     }
@@ -137,68 +141,56 @@ impl Relationship for GrantRelationship {
         // === Forward: subject → resource ===
 
         // 1. Per-subject bitmap: which resources does subject have grants on?
-        let fwd_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.subject.id, ctx.resource.chunk
+        let fwd_key = BitmapKeys::bitmap(
+            &ctx.subject.entity_type, &ctx.resource.entity_type, ctx.tenant,
+            ctx.subject.id, ctx.resource.chunk
         );
         pipe.setbit(&fwd_key, ctx.resource.offset as usize, true);
-        pipe.sadd(
-            format!("idx:{}2{}:{}:{}", ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.subject.id),
-            ctx.resource.chunk,
-        );
 
-        // 2. Aggregate filter (forward): which subjects have grants in this resource chunk?
-        let fwd_agg_key = format!(
-            "bm:agg:{}2{}:{}:c{}",
-            ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.resource.chunk
+        let fwd_idx = BitmapKeys::index(
+            &ctx.subject.entity_type, &ctx.resource.entity_type, ctx.tenant, ctx.subject.id
         );
-        pipe.setbit(&fwd_agg_key, ctx.subject.id as usize, true);
+        pipe.sadd(&fwd_idx, ctx.resource.chunk);
 
-        let fwd_agg_idx = format!(
-            "idx:agg:{}2{}:{}:c{}",
-            ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.resource.chunk
+        // 2. Aggregate index: which subjects have grants in this resource chunk?
+        let fwd_agg_idx = BitmapKeys::aggregate_index(
+            &ctx.subject.entity_type, &ctx.resource.entity_type, ctx.tenant, ctx.resource.chunk
         );
         pipe.sadd(&fwd_agg_idx, ctx.subject.id);
 
         // === Reverse: resource → subject (for reverse queries) ===
 
         // 3. Per-resource bitmap: which subjects have grants on this resource?
-        let rev_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.resource.id, ctx.subject.chunk
+        let rev_key = BitmapKeys::bitmap(
+            &ctx.resource.entity_type, &ctx.subject.entity_type, ctx.tenant,
+            ctx.resource.id, ctx.subject.chunk
         );
         pipe.setbit(&rev_key, ctx.subject.offset as usize, true);
-        pipe.sadd(
-            format!("idx:{}2{}:{}:{}", ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.resource.id),
-            ctx.subject.chunk,
-        );
 
-        // 4. Aggregate filter (reverse): which resources have grants in this subject chunk?
-        let rev_agg_key = format!(
-            "bm:agg:{}2{}:{}:c{}",
-            ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.subject.chunk
+        let rev_idx = BitmapKeys::index(
+            &ctx.resource.entity_type, &ctx.subject.entity_type, ctx.tenant, ctx.resource.id
         );
-        pipe.setbit(&rev_agg_key, ctx.resource.id as usize, true);
+        pipe.sadd(&rev_idx, ctx.subject.chunk);
 
-        let rev_agg_idx = format!(
-            "idx:agg:{}2{}:{}:c{}",
-            ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.subject.chunk
+        // 4. Aggregate index (reverse): which resources have grants in this subject chunk?
+        let rev_agg_idx = BitmapKeys::aggregate_index(
+            &ctx.resource.entity_type, &ctx.subject.entity_type, ctx.tenant, ctx.subject.chunk
         );
         pipe.sadd(&rev_agg_idx, ctx.resource.id);
     }
 
     fn queue_remove(&self, pipe: &mut Pipeline, ctx: &RelationshipContext) {
         // Clear forward
-        let fwd_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.subject.entity_type, ctx.resource.entity_type, ctx.tenant, ctx.subject.id, ctx.resource.chunk
+        let fwd_key = BitmapKeys::bitmap(
+            &ctx.subject.entity_type, &ctx.resource.entity_type, ctx.tenant,
+            ctx.subject.id, ctx.resource.chunk
         );
         pipe.setbit(&fwd_key, ctx.resource.offset as usize, false);
 
         // Clear reverse
-        let rev_key = format!(
-            "bm:{}2{}:{}:{}:c{}",
-            ctx.resource.entity_type, ctx.subject.entity_type, ctx.tenant, ctx.resource.id, ctx.subject.chunk
+        let rev_key = BitmapKeys::bitmap(
+            &ctx.resource.entity_type, &ctx.subject.entity_type, ctx.tenant,
+            ctx.resource.id, ctx.subject.chunk
         );
         pipe.setbit(&rev_key, ctx.subject.offset as usize, false);
 

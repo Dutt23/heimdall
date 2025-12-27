@@ -8,10 +8,36 @@ import requests
 import json
 import time
 import random
+import msgpack
 from collections import Counter
 
 BASE_URL = "http://localhost:5001"
 TENANT = "123"
+
+def parse_response(response):
+    """Parse response handling both JSON and MessagePack"""
+    content_type = response.headers.get('Content-Type', '')
+    if 'msgpack' in content_type:
+        # MessagePack format: [pairs_array, total_count]
+        # Each pair: [principal_id, principal_type, scope_id, scope_type, is_transitive]
+        data = msgpack.unpackb(response.content, raw=False)
+        pairs_array = data[0] if isinstance(data, list) and len(data) > 0 else []
+        # Convert to dict format like JSON
+        return {
+            "pairs": [
+                {
+                    "principal_id": p[0],
+                    "principal_type": p[1],
+                    "scope_id": p[2],
+                    "scope_type": p[3],
+                    "is_transitive": p[4]
+                }
+                for p in pairs_array
+            ]
+        }
+    else:
+        # JSON format
+        return response.json()
 
 def clear_cache():
     """Clear all data"""
@@ -88,7 +114,7 @@ def run_query(name, query, user_groups=None):
         elapsed = time.time() - start
 
         if resp.status_code == 200:
-            result = resp.json()
+            result = parse_response(resp)
             pairs = result.get("pairs", [])
 
             types = Counter(p['scope_type'] for p in pairs)

@@ -373,6 +373,8 @@ async fn test_different_tenants_isolated() {
     // Expected: Each tenant sees only their data
 
     let pool = setup_test_redis().await;
+    clear_redis(&pool).await;
+
     let store = BitmapStore::new(pool.clone());
     let engine = ComputeEngine::new(pool.clone());
 
@@ -403,6 +405,8 @@ async fn test_different_tenants_isolated() {
 async fn test_set_user_groups_correctness() {
     // Verify SET storage for user→groups works correctly
     let pool = setup_test_redis().await;
+    clear_redis(&pool).await;
+
     let store = BitmapStore::new(pool.clone());
     let tenant = get_unique_tenant();
 
@@ -428,6 +432,8 @@ async fn test_set_user_groups_correctness() {
 async fn test_bitmap_group_grants_correctness() {
     // Verify bitmap storage for group→collection works correctly
     let pool = setup_test_redis().await;
+    clear_redis(&pool).await;
+
     let store = BitmapStore::new(pool.clone());
     let tenant = get_unique_tenant();
 

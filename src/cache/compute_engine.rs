@@ -3,6 +3,7 @@ use deadpool_redis::Pool;
 use redis::AsyncCommands;
 use tracing::{info, instrument, debug};
 use std::env;
+use std::collections::{HashMap, HashSet};
 
 use super::keys::BitmapKeys;
 use super::bitmap_utils::{bitwise_and, extract_set_bits, check_bit};
@@ -269,163 +270,140 @@ impl ComputeEngine {
         // Cascading: Collection workspaces (FETCH-TO-RUST OPTIMIZED!)
         let t_ws = std::time::Instant::now();
         let collection_ids: Vec<u32> = collection_pairs.iter().map(|(_, _, coll_id)| *coll_id).collect();
-        let unique_collections: Vec<u32> = {
-            let mut set: std::collections::HashSet<u32> = collection_ids.iter().cloned().collect();
+        let mut conn = self.pool.get().await?;
+
+        let ws_pairs = self.cascade_and_check_grants(
+            &mut conn,
+            tenant,
+            collection_ids,
+            "collection",
+            "workspace",
+            principals
+        ).await?;
+
+        for (principal_id, principal_type, ws_id) in &ws_pairs {
+            validated_pairs.push((*principal_id, *principal_type, *ws_id, RESOURCE_TYPE_WORKSPACE));
+        }
+
+        info!("  ⏱ Workspace cascade (fetch-to-rust): {:?} - {} pairs", t_ws.elapsed(), ws_pairs.len());
+
+        // Cascading: Workspace portfolios (FETCH-TO-RUST OPTIMIZED!)
+        let t_pf = std::time::Instant::now();
+        let workspace_ids: Vec<u32> = ws_pairs.iter().map(|(_, _, ws_id)| *ws_id).collect();
+
+        let pf_pairs = self.cascade_and_check_grants(
+            &mut conn,
+            tenant,
+            workspace_ids,
+            "workspace",
+            "portfolio",
+            principals
+        ).await?;
+
+        for (principal_id, principal_type, pf_id) in &pf_pairs {
+            validated_pairs.push((*principal_id, *principal_type, *pf_id, RESOURCE_TYPE_PORTFOLIO));
+        }
+
+        info!("  ⏱ Portfolio cascade (fetch-to-rust): {:?} - {} pairs", t_pf.elapsed(), pf_pairs.len());
+
+        Ok((direct, validated_pairs))
+    }
+
+    /// Cascade through SET-based containment and check grants
+    /// Generic helper for collection→workspace and workspace→portfolio patterns
+    async fn cascade_and_check_grants(
+        &self,
+        conn: &mut deadpool_redis::Connection,
+        tenant: &str,
+        source_ids: Vec<u32>,
+        source_type: &str,
+        target_type: &str,
+        principals: &[AnyPrincipal],
+    ) -> Result<Vec<(u32, &'static str, u32)>> {
+        // 1. Get unique source IDs
+        let unique_sources: Vec<u32> = {
+            let mut set: HashSet<u32> = source_ids.iter().cloned().collect();
             let mut vec: Vec<u32> = set.drain().collect();
             vec.sort();
             vec
         };
 
-        // Get workspaces for each collection
-        let mut conn = self.pool.get().await?;
-        let mut ws_pipe = redis::pipe();
-        let mut ws_key = String::with_capacity(50);
-        for coll_id in &unique_collections {
-            ws_key.clear();
-            ws_key.push_str("set:collection2workspace:");
-            ws_key.push_str(tenant);
-            ws_key.push(':');
-            ws_key.push_str(&coll_id.to_string());
-            ws_pipe.smembers(&ws_key);
+        // 2. Pipeline SMEMBERS for containment mapping
+        let mut pipe = redis::pipe();
+        let mut key_buf = String::with_capacity(50);
+        for source_id in &unique_sources {
+            key_buf.clear();
+            key_buf.push_str("set:");
+            key_buf.push_str(source_type);
+            key_buf.push('2');
+            key_buf.push_str(target_type);
+            key_buf.push(':');
+            key_buf.push_str(tenant);
+            key_buf.push(':');
+            key_buf.push_str(&source_id.to_string());
+            pipe.smembers(&key_buf);
         }
-        let ws_results: Vec<Vec<u32>> = ws_pipe.query_async(&mut *conn).await?;
+        let results: Vec<Vec<u32>> = pipe.query_async(&mut **conn).await?;
 
-        // Build all workspace IDs we need to check
-        let mut all_workspace_ids = Vec::new();
-        for ws_ids in &ws_results {
-            for ws_id in ws_ids {
-                all_workspace_ids.push(*ws_id);
+        // 3. Flatten to get all target IDs
+        let mut all_target_ids = Vec::new();
+        for target_ids in &results {
+            for target_id in target_ids {
+                all_target_ids.push(*target_id);
             }
         }
 
-        if all_workspace_ids.is_empty() {
-            return Ok((direct, validated_pairs));
+        if all_target_ids.is_empty() {
+            return Ok(vec![]);
         }
 
-        // Get unique workspaces and chunks
-        let unique_ws: std::collections::HashSet<u32> = all_workspace_ids.iter().cloned().collect();
-        let mut ws_chunks = std::collections::HashSet::new();
-        for ws_id in &unique_ws {
-            let (chunk, _) = BitmapKeys::chunk_and_offset(*ws_id);
-            ws_chunks.insert(chunk);
+        // 4. Calculate chunks locally (no Redis!)
+        let unique_targets: HashSet<u32> = all_target_ids.iter().cloned().collect();
+        let mut target_chunks = HashSet::new();
+        for target_id in &unique_targets {
+            let (chunk, _) = BitmapKeys::chunk_and_offset(*target_id);
+            target_chunks.insert(chunk);
         }
 
-        // Fetch workspace bitmaps for ALL principals (user + groups) in 1 RTT
+        // 5. Fetch bitmaps for those chunks
         let mut bitmap_pipe = redis::pipe();
-        for chunk in &ws_chunks {
+        for chunk in &target_chunks {
             for principal in principals {
-                let key = principal.bitmap_key(tenant, "workspace", *chunk);
+                let key = principal.bitmap_key(tenant, target_type, *chunk);
                 bitmap_pipe.get(&key);
             }
         }
-        let ws_bitmaps: Vec<Option<Vec<u8>>> = bitmap_pipe.query_async(&mut *conn).await?;
+        let bitmaps: Vec<Option<Vec<u8>>> = bitmap_pipe.query_async(&mut **conn).await?;
 
-        // Build map: (principal_id, principal_type, chunk) → bitmap
-        let mut ws_bitmap_map = std::collections::HashMap::new();
-        let ws_chunks_vec: Vec<u32> = ws_chunks.iter().cloned().collect();
+        // 6. Build bitmap map
+        let mut bitmap_map = HashMap::new();
+        let chunks_vec: Vec<u32> = target_chunks.iter().cloned().collect();
         let mut idx = 0;
-        for chunk in &ws_chunks_vec {
+        for chunk in &chunks_vec {
             for principal in principals {
-                if let Some(bitmap) = &ws_bitmaps[idx] {
+                if let Some(bitmap) = &bitmaps[idx] {
                     let key = (principal.id(), principal.principal_type(), *chunk);
-                    ws_bitmap_map.insert(key, bitmap.clone());
+                    bitmap_map.insert(key, bitmap.clone());
                 }
                 idx += 1;
             }
         }
 
-        // Check in-memory (0 RTT!) for ALL principals
-        for ws_id in &all_workspace_ids {
-            let (chunk, offset) = BitmapKeys::chunk_and_offset(*ws_id);
+        // 7. Check bits in-memory
+        let mut pairs = Vec::new();
+        for target_id in &all_target_ids {
+            let (chunk, offset) = BitmapKeys::chunk_and_offset(*target_id);
             for principal in principals {
                 let key = (principal.id(), principal.principal_type(), chunk);
-                if let Some(bitmap) = ws_bitmap_map.get(&key) {
+                if let Some(bitmap) = bitmap_map.get(&key) {
                     if check_bit(bitmap, offset) {
-                        validated_pairs.push((principal.id(), principal.principal_type(), *ws_id, RESOURCE_TYPE_WORKSPACE));
+                        pairs.push((principal.id(), principal.principal_type(), *target_id));
                     }
                 }
             }
         }
-        info!("  ⏱ Workspace cascade (fetch-to-rust): {:?} - {} pairs", t_ws.elapsed(),
-              validated_pairs.iter().filter(|(_, _, _, t)| *t == RESOURCE_TYPE_WORKSPACE).count());
 
-        // Cascading: Workspace portfolios (FETCH-TO-RUST OPTIMIZED!)
-        let t_pf = std::time::Instant::now();
-        let unique_workspaces: Vec<u32> = unique_ws.iter().cloned().collect();
-
-        // Get portfolios for each workspace
-        let mut pf_pipe = redis::pipe();
-        let mut pf_key = String::with_capacity(50);
-        for ws_id in &unique_workspaces {
-            pf_key.clear();
-            pf_key.push_str("set:workspace2portfolio:");
-            pf_key.push_str(tenant);
-            pf_key.push(':');
-            pf_key.push_str(&ws_id.to_string());
-            pf_pipe.smembers(&pf_key);
-        }
-        let pf_results: Vec<Vec<u32>> = pf_pipe.query_async(&mut *conn).await?;
-
-        // Build all portfolio IDs
-        let mut all_portfolio_ids = Vec::new();
-        for pf_ids in &pf_results {
-            for pf_id in pf_ids {
-                all_portfolio_ids.push(*pf_id);
-            }
-        }
-
-        if all_portfolio_ids.is_empty() {
-            return Ok((direct, validated_pairs));
-        }
-
-        // Get unique portfolios and chunks
-        let unique_pf: std::collections::HashSet<u32> = all_portfolio_ids.iter().cloned().collect();
-        let mut pf_chunks = std::collections::HashSet::new();
-        for pf_id in &unique_pf {
-            let (chunk, _) = BitmapKeys::chunk_and_offset(*pf_id);
-            pf_chunks.insert(chunk);
-        }
-
-        // Fetch portfolio bitmaps for ALL principals (user + groups) in 1 RTT
-        let mut pf_bitmap_pipe = redis::pipe();
-        for chunk in &pf_chunks {
-            for principal in principals {
-                let key = principal.bitmap_key(tenant, "portfolio", *chunk);
-                pf_bitmap_pipe.get(&key);
-            }
-        }
-        let pf_bitmaps: Vec<Option<Vec<u8>>> = pf_bitmap_pipe.query_async(&mut *conn).await?;
-
-        // Build map: (principal_id, principal_type, chunk) → bitmap
-        let mut pf_bitmap_map = std::collections::HashMap::new();
-        let pf_chunks_vec: Vec<u32> = pf_chunks.iter().cloned().collect();
-        let mut idx2 = 0;
-        for chunk in &pf_chunks_vec {
-            for principal in principals {
-                if let Some(bitmap) = &pf_bitmaps[idx2] {
-                    let key = (principal.id(), principal.principal_type(), *chunk);
-                    pf_bitmap_map.insert(key, bitmap.clone());
-                }
-                idx2 += 1;
-            }
-        }
-
-        // Check in-memory for ALL principals
-        for pf_id in &all_portfolio_ids {
-            let (chunk, offset) = BitmapKeys::chunk_and_offset(*pf_id);
-            for principal in principals {
-                let key = (principal.id(), principal.principal_type(), chunk);
-                if let Some(bitmap) = pf_bitmap_map.get(&key) {
-                    if check_bit(bitmap, offset) {
-                        validated_pairs.push((principal.id(), principal.principal_type(), *pf_id, RESOURCE_TYPE_PORTFOLIO));
-                    }
-                }
-            }
-        }
-        info!("  ⏱ Portfolio cascade (fetch-to-rust): {:?} - {} pairs", t_pf.elapsed(),
-              validated_pairs.iter().filter(|(_, _, _, t)| *t == RESOURCE_TYPE_PORTFOLIO).count());
-
-        Ok((direct, validated_pairs))
+        Ok(pairs)
     }
 
     /// Expand collection resource
@@ -859,8 +837,9 @@ impl ComputeEngine {
             use rayon::prelude::*;
 
             // Process all operations in PARALLEL using rayon thread pool
+            // OPTIMIZATION: Collect into HashSet for automatic deduplication
             let t_rayon = std::time::Instant::now();
-            let pairs: Vec<(u32, &'static str, u32)> = operations
+            let pairs: HashSet<(u32, &'static str, u32)> = operations
                 .par_iter()
                 .enumerate()
                 .flat_map(|(op_idx, (chunk, principal))| {
@@ -882,14 +861,12 @@ impl ComputeEngine {
                     let principal_type = principal.principal_type();
                     ids.into_iter().map(move |id| (principal_id, principal_type, id)).collect::<Vec<_>>()
                 })
-                .collect();
+                .collect();  // Collects into HashSet - automatic dedup!
             let rayon_elapsed = t_rayon.elapsed();
 
-            // Dedupe
+            // Convert HashSet to Vec (already deduplicated!)
             let t_dedup = std::time::Instant::now();
-            let mut sorted_pairs = pairs;
-            sorted_pairs.sort();
-            sorted_pairs.dedup();
+            let sorted_pairs: Vec<_> = pairs.into_iter().collect();
             let dedup_elapsed = t_dedup.elapsed();
 
             let blocking_elapsed = blocking_start.elapsed();

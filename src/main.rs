@@ -9,13 +9,27 @@ use std::sync::Arc;
 use tower_http::{trace::TraceLayer, compression::CompressionLayer};
 use tracing::info;
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    info!("Starting authz-cache with chunked bitmaps");
+    // Build custom Tokio runtime with larger blocking threadpool
+    // Default: max_blocking_threads = 512, but we increase for better concurrency
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(14)  // Async workers (default to # CPUs)
+        .max_blocking_threads(100)  // CPU-bound threadpool for serialization/bitmap ops
+        .thread_keep_alive(std::time::Duration::from_secs(120))  // Keep threads alive during load
+        .enable_all()
+        .build()?;
+
+    info!("Starting authz-cache with chunked bitmaps (blocking threads: 100)");
+
+    runtime.block_on(async_main())?;
+    Ok(())
+}
+
+async fn async_main() -> anyhow::Result<()> {
 
     let config = Config::from_env()?;
     let redis_config = RedisConfig::from_url(&config.redis.url);

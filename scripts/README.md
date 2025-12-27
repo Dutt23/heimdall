@@ -11,7 +11,7 @@ Comprehensive benchmarks across small, medium, and large datasets.
 
 **Datasets**:
 - Small: 10 groups, 100 collections → 542 pairs
-- Medium: 10 groups, 1,000 collections → 1,437 pairs
+- Medium: 100 groups, 1,000 collections → ~11,000 pairs
 - Large: 500 groups, 5,000 collections → 13,301 pairs
 
 **Usage**: `make benchmark` or `python3 scripts/benchmark.py`
@@ -34,7 +34,7 @@ Locust load test definitions for concurrent testing.
 
 **Test Classes**:
 - `SmallScaleTest` - 542 pairs
-- `MediumScaleTest` - 1,437 pairs
+- `MediumScaleTest` - ~11,000 pairs
 - `LargeScaleTest` - 13,301 or 52,600 pairs (depends on loaded data)
 
 **Usage**: `make locust-medium` or see Makefile for all options

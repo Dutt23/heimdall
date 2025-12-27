@@ -47,17 +47,13 @@ fn test_key_patterns() {
     let key = BitmapKeys::bitmap("group", "collection", "123", 10, 1);
     assert_eq!(key, "bm:group2collection:123:10:c1");
 
-    // Test aggregate key
-    let agg = BitmapKeys::aggregate("group", "collection", "123", 1);
-    assert_eq!(agg, "bm:agg:group2collection:123:c1");
+    // Test index key
+    let idx = BitmapKeys::index("group", "collection", "123", 10);
+    assert_eq!(idx, "idx:group2collection:123:10");
 
     // Test aggregate index key
     let agg_idx = BitmapKeys::aggregate_index("group", "collection", "123", 1);
     assert_eq!(agg_idx, "idx:agg:group2collection:123:c1");
-
-    // Test index key
-    let idx = BitmapKeys::index("group", "collection", "123", 10);
-    assert_eq!(idx, "idx:group2collection:123:10");
 }
 
 #[tokio::test]

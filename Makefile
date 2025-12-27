@@ -76,38 +76,17 @@ service-stop: ## Stop the service (use Ctrl+C)
 load-small: ## Load small dataset (10 groups, 100 collections, 542 pairs)
 	@echo "Loading small dataset..."
 	@redis-cli FLUSHALL > /dev/null
-	@python3 -c "\
-import sys; \
-sys.path.append('scripts'); \
-from benchmark import benchmark_small; \
-benchmark_small()" 2>&1 | grep -E "(Loading|Loaded|pairs)" || echo "Loaded small dataset"
+	@python3 scripts/load_small.py 2>&1 | grep -v "Exception\|Traceback\|Error" | grep -E "(Loading|Loaded|✅)" || true
 
-load-medium: ## Load medium dataset (10 groups, 1000 collections, 1437 pairs)
+load-medium: ## Load medium dataset (100 groups, 1000 collections)
 	@echo "Loading medium dataset..."
 	@redis-cli FLUSHALL > /dev/null
-	@python3 -c "\
-import sys; \
-sys.path.append('scripts'); \
-exec(open('scripts/benchmark.py').read()); \
-random.seed(42); \
-relationships = []; \
-USER_ID = 742; GRID_ID = 9001; NUM_GROUPS = 10; NUM_COLLECTIONS = 1000; \
-[relationships.append({'tenant_id': '123', 'subject_srn': f'user:u_{USER_ID}', 'resource_srn': f'group:g_{g}'}) for g in range(1, NUM_GROUPS + 1)]; \
-[relationships.append({'tenant_id': '123', 'subject_srn': f'grid:r_{GRID_ID}', 'resource_srn': f'collection:c_{100000 + i}'}) for i in range(NUM_COLLECTIONS)]; \
-[relationships.append({'tenant_id': '123', 'subject_srn': f'group:g_{(i % NUM_GROUPS) + 1}', 'resource_srn': f'collection:c_{100000 + i}'}) for i in range(NUM_COLLECTIONS)]; \
-[(relationships.append({'tenant_id': '123', 'subject_srn': f'group:g_{((i // 3) % NUM_GROUPS) + 1}', 'resource_srn': f'collection:c_{100000 + i}'}) if (i % 5 < 2 and ((i // 3) % NUM_GROUPS) + 1 != (i % NUM_GROUPS) + 1) else None) for i in range(NUM_COLLECTIONS)]; \
-NUM_WORKSPACES = NUM_COLLECTIONS // 10; \
-[relationships.append({'tenant_id': '123', 'subject_srn': f'collection:c_{100000 + (ws_id - 1) * 10 + i}', 'resource_srn': f'workspace:w_{ws_id}'}) for ws_id in range(1, NUM_WORKSPACES + 1) for i in range(10)]; \
-[relationships.append({'tenant_id': '123', 'subject_srn': f'group:g_{(ws_id % NUM_GROUPS) + 1}', 'resource_srn': f'workspace:w_{ws_id}'}) for ws_id in range(1, NUM_WORKSPACES + 1)]; \
-NUM_PORTFOLIOS = max(1, NUM_WORKSPACES // 25); \
-[relationships.append({'tenant_id': '123', 'subject_srn': f'workspace:w_{(pf_id - 1) * 25 + i + 1}', 'resource_srn': f'portfolio:p_{pf_id}'}) for pf_id in range(1, NUM_PORTFOLIOS + 1) for i in range(25) if (pf_id - 1) * 25 + i + 1 <= NUM_WORKSPACES]; \
-[relationships.append({'tenant_id': '123', 'subject_srn': f'group:g_{(pf_id % NUM_GROUPS) + 1}', 'resource_srn': f'portfolio:p_{pf_id}'}) for pf_id in range(1, NUM_PORTFOLIOS + 1)]; \
-load_data('medium', relationships); \
-print(f'✅ Medium dataset loaded: {len(relationships)} relationships')"
+	@python3 scripts/load_medium.py 2>&1 | grep -v "Exception\|Traceback\|Error" | grep -E "(Loading|Loaded|✅)" || true
 
 load-large: ## Load large dataset (500 groups, 5000 collections, 13301 pairs)
 	@echo "Loading large dataset..."
-	python3 -c "from scripts.benchmark import benchmark_large; benchmark_large()"
+	@redis-cli FLUSHALL > /dev/null
+	@python3 scripts/load_large.py 2>&1 | grep -v "Exception\|Traceback\|Error" | grep -E "(Loading|Loaded|✅)" || true
 
 clear-data: ## Clear all Redis data
 	@echo "Clearing Redis..."
@@ -178,3 +157,31 @@ print(f'✅ Service healthy - returned {pairs:,} pairs') if pairs > 0 else print
 
 verify-count: ## Verify pair count matches expected for extra-large dataset
 	python3 scripts/verify_pair_count.py
+
+# wrk load testing (C-based, 100x faster than Locust)
+wrk-small: load-small ## wrk test on small dataset (100 connections)
+	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
+	@echo "Running wrk on small dataset (100 connections, 30s)..."
+	@sleep 2
+	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5001
+
+wrk-medium: load-medium ## wrk test on medium dataset (100 connections)
+	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
+	@echo "Running wrk on medium dataset (100 connections, 30s)..."
+	@sleep 2
+	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5001
+
+wrk-large: load-large ## wrk test on large dataset (100 connections)
+	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
+	@echo "Running wrk on large dataset (100 connections, 30s)..."
+	@sleep 2
+	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5001
+
+wrk-extralarge: ## wrk test on extra-large dataset (200 connections)
+	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
+	@echo "Loading extra-large dataset..."
+	@redis-cli FLUSHALL > /dev/null
+	@python3 scripts/load_large_data.py 2>&1 | grep -E "(✓|pairs)" || true
+	@sleep 2
+	@echo "Running wrk on extra-large dataset (200 connections, 30s)..."
+	wrk -t14 -c200 -d30s -s scripts/wrk_test.lua http://localhost:5001

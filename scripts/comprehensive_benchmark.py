@@ -31,7 +31,11 @@ def run_locust_test(dataset_name, test_class, users, spawn_rate, duration):
     for line in lines:
         if 'Total requests:' in line:
             metrics['requests'] = line.split(':')[1].strip()
-        elif 'Median:' in line:
+        elif 'Total failures:' in line:
+            metrics['failures'] = line.split(':')[1].strip()
+        elif 'Failure rate:' in line:
+            metrics['failure_rate'] = line.split(':')[1].strip()
+        elif 'Median:' in line and 'Response Times' in '\n'.join(lines[max(0, lines.index(line)-5):lines.index(line)]):
             metrics['median'] = line.split(':')[1].strip().split()[0]
         elif 'P95:' in line:
             metrics['p95'] = line.split(':')[1].strip().split()[0]
@@ -41,6 +45,16 @@ def run_locust_test(dataset_name, test_class, users, spawn_rate, duration):
             metrics['throughput'] = line.split(':')[1].strip()
         elif 'Average pairs returned:' in line:
             metrics['pairs'] = line.split(':')[1].strip()
+        elif 'Average server processing:' in line:
+            metrics['server_time'] = line.split(':')[1].strip()
+        elif 'Average network/client:' in line:
+            metrics['network_time'] = line.split(':')[1].strip()
+        elif 'Server %:' in line:
+            metrics['server_pct'] = line.split(':')[1].strip()
+        elif 'Network %:' in line:
+            metrics['network_pct'] = line.split(':')[1].strip()
+        elif 'Average:' in line and 'Payload Size' in '\n'.join(lines[max(0, lines.index(line)-3):lines.index(line)]):
+            metrics['payload_size'] = line.split(':')[1].strip()
 
     return metrics
 
@@ -92,6 +106,12 @@ def main():
                 print(f"  Users: {users:4d} | Median: {metrics.get('median', 'N/A'):>8s} | "
                       f"P95: {metrics.get('p95', 'N/A'):>8s} | "
                       f"Throughput: {metrics.get('throughput', 'N/A'):>8s} req/s")
+                if 'server_time' in metrics and 'network_time' in metrics:
+                    print(f"              Server: {metrics['server_time']:>8s} | "
+                          f"Network: {metrics['network_time']:>8s} | "
+                          f"Payload: {metrics.get('payload_size', 'N/A'):>8s}")
+                if 'failure_rate' in metrics:
+                    print(f"              Failures: {metrics['failure_rate']}")
 
             time.sleep(2)  # Cool down between tests
 
@@ -101,14 +121,31 @@ def main():
     print("\n\n" + "="*70)
     print("FINAL RESULTS SUMMARY")
     print("="*70)
-    print(f"\n{'Dataset':<25} {'Users':>6} {'Median':>10} {'P95':>10} {'P99':>10} {'Throughput':>12}")
+    print(f"\n{'Dataset':<25} {'Users':>6} {'Median':>10} {'P95':>10} {'Server':>10} {'Network':>10} {'Net%':>6}")
     print("-"*70)
 
     for r in all_results:
+        server_time = r.get('server_time', 'N/A')
+        network_time = r.get('network_time', 'N/A')
+        network_pct = r.get('network_pct', 'N/A')
+
         print(f"{r['dataset']:<25} {r['users']:>6} "
               f"{r.get('median', 'N/A'):>10} {r.get('p95', 'N/A'):>10} "
-              f"{r.get('p99', 'N/A'):>10} {r.get('throughput', 'N/A'):>12}")
+              f"{server_time:>10} {network_time:>10} {network_pct:>6}")
 
+    print("="*70)
+
+    # Print bottleneck analysis
+    print("\nBOTTLENECK ANALYSIS")
+    print("-"*70)
+    for r in all_results:
+        if 'server_pct' in r and 'network_pct' in r:
+            try:
+                net_pct = float(r['network_pct'].rstrip('%'))
+                bottleneck = "Network/Client" if net_pct > 50 else "Server"
+                print(f"{r['dataset']:<25} @ {r['users']:>3} users: {bottleneck:>15} ({r['network_pct']:>6} network)")
+            except:
+                pass
     print("="*70)
 
 if __name__ == "__main__":
