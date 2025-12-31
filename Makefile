@@ -185,3 +185,41 @@ wrk-extralarge: ## wrk test on extra-large dataset (200 connections)
 	@sleep 2
 	@echo "Running wrk on extra-large dataset (200 connections, 30s)..."
 	wrk -t14 -c200 -d30s -s scripts/wrk_test.lua http://localhost:5001
+
+wrk-massive: ## STRESS TEST - wrk on MASSIVE dataset (300K+ relationships, 100 connections)
+	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
+	@echo "========================================================================="
+	@echo "MASSIVE STRESS TEST - 527K+ expected pairs"
+	@echo "========================================================================="
+	@echo "\n📊 Capturing baseline metrics..."
+	@echo "Before Test:" > /tmp/massive_test_metrics.txt
+	@redis-cli INFO memory | grep "used_memory_human:" >> /tmp/massive_test_metrics.txt
+	@redis-cli INFO stats | grep "total_commands_processed:" >> /tmp/massive_test_metrics.txt
+	@docker stats --no-stream 2f87ebc32945 --format "CPU: {{.CPUPerc}}, Memory: {{.MemUsage}}" 2>/dev/null >> /tmp/massive_test_metrics.txt || true
+	@echo "\n🚀 Loading massive dataset (~1 minute)..."
+	@python3 scripts/load_massive.py
+	@sleep 5
+	@echo "\n📊 Post-load metrics:"
+	@redis-cli INFO memory | grep -E "used_memory_peak_human" | tee -a /tmp/massive_test_metrics.txt
+	@docker stats --no-stream 2f87ebc32945 --format "Memory: {{.MemUsage}}" 2>/dev/null | tee -a /tmp/massive_test_metrics.txt || true
+	@echo "\n🔥 Running wrk stress test (100 connections, 60s)..."
+	@echo "WARNING: Expect high latency with 527K+ pairs per response!\n"
+	wrk -t14 -c100 -d60s -s scripts/wrk_massive.lua http://localhost:5001
+	@echo "\n🔍 Verifying correctness..."
+	@python3 scripts/verify_massive.py
+	@echo "\n📊 Final DragonflyDB Stats:"
+	@echo "========================================================================="
+	@redis-cli INFO stats | grep -E "total_commands_processed|keyspace_hits|keyspace_misses" | tee -a /tmp/massive_test_metrics.txt
+	@echo ""
+	@redis-cli INFO commandstats | grep -E "cmdstat_(get|smembers|getbit|setbit|sadd)" | awk -F[:,] '{printf "  %-12s %s calls\n", substr($$1,9), $$2}' | tee -a /tmp/massive_test_metrics.txt
+	@echo ""
+	@docker stats --no-stream 2f87ebc32945 --format "CPU: {{.CPUPerc}}, Memory: {{.MemUsage}}, Network: {{.NetIO}}" 2>/dev/null | tee -a /tmp/massive_test_metrics.txt || true
+	@echo "========================================================================="
+	@echo "\n🧹 Cleaning up (flushing Redis)..."
+	@redis-cli FLUSHALL > /dev/null
+	@echo "✅ Massive stress test complete!"
+	@echo "\n📄 Full metrics saved to: /tmp/massive_test_metrics.txt"
+	@echo "========================================================================="
+
+verify-massive: ## Verify massive dataset pair count correctness
+	python3 scripts/verify_massive.py

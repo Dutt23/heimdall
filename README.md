@@ -379,7 +379,7 @@ Computes all (principal, scope) pairs where grants exist.
 - Typical workloads (542-13,301 pairs): 40-56ms median @ 100 users
 - Extreme workloads (52,600 pairs): ~450ms median @ 100 users
 - Single request: 7-73ms depending on dataset size
-- Bottleneck at scale: Network bandwidth (see [docs/BOTTLENECK_ANALYSIS.md](docs/BOTTLENECK_ANALYSIS.md))
+- Bottleneck at scale: Network bandwidth (see BENCHMARK_RESULTS.md)
 
 ---
 
@@ -677,10 +677,9 @@ kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=false
 | **[README.md](README.md)** | This file - overview, architecture, and API reference |
 | **[Makefile](Makefile)** | All available commands (`make help`) |
 | **[scripts/README.md](scripts/README.md)** | Available scripts and their usage |
+| **[BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)** | Complete benchmark results and DragonflyDB stats |
 | **[docs/COMMAND_FLOW.md](docs/COMMAND_FLOW.md)** | Step-by-step Redis commands and responses |
 | **[docs/QUERY_FLOW_DOCUMENTATION.md](docs/QUERY_FLOW_DOCUMENTATION.md)** | Complete code flow with line references |
-| **[docs/BOTTLENECK_ANALYSIS.md](docs/BOTTLENECK_ANALYSIS.md)** | Performance investigation and bottleneck analysis |
 | **[docs/OS_TCP_CONCEPTS.md](docs/OS_TCP_CONCEPTS.md)** | TCP/IP stack concepts and network performance |
-| **[docs/BENCHMARK_AND_LOAD_TEST_RESULTS.md](docs/BENCHMARK_AND_LOAD_TEST_RESULTS.md)** | Comprehensive load test results |
 
 ---

@@ -210,6 +210,7 @@ pub fn get_relationship_handler(subject_type: &str, resource_type: &str) -> Box<
         ("grid", "collection") | ("dashboard", "collection") => Box::new(ContainmentRelationship),
 
         // Low-cardinality containment (use SET)
+        ("grid", "workspace") => Box::new(SetContainmentRelationship),
         ("collection", "workspace") => Box::new(SetContainmentRelationship),
         ("workspace", "portfolio") => Box::new(SetContainmentRelationship),
 

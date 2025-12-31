@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use super::keys::BitmapKeys;
 use super::bitmap_utils::{bitwise_and, extract_set_bits, check_bit};
 use super::principal::{Principal, User, Group, AnyPrincipal};
-use super::resource::{Resource, Grid, Collection, Workspace, Portfolio, AnyResource};
+use super::resource::{Resource, AnyResource};
 
 // Resource type constants (use traits instead of hardcoded strings)
 const RESOURCE_TYPE_GRID: &str = "grid";
@@ -222,29 +222,29 @@ impl ComputeEngine {
         // Add the grid itself to check for direct grants
         direct.push(AnyResource::grid(grid_id));
 
-        // Direct: Grid's workspace (still need to check these - small number)
+        // Direct: Grid's workspaces - Get ALL workspaces, then validate with aggregate filtering
         let t1 = std::time::Instant::now();
-        let workspace_pairs = self.find_matched_resources(tenant, "grid", grid_id, "workspace", group_ids).await?;
-        info!("  ⏱ find_matched_resources(workspace): {:?}", t1.elapsed());
 
-        let mut workspace_ids: Vec<u32> = workspace_pairs.iter().map(|(_, _, ws_id)| *ws_id).collect();
-        workspace_ids.sort();
-        workspace_ids.dedup();
+        // Step 1: Get ALL workspace IDs (containment, no filtering by grants)
+        let mut conn_ws = self.pool.get().await?;
+        let set_key = format!("set:grid2workspace:{}:{}", tenant, grid_id);
+        let all_workspace_ids: Vec<u32> = conn_ws.smembers(&set_key).await?;
 
-        for ws_id in &workspace_ids {
-            direct.push(AnyResource::workspace(*ws_id));
+        // Step 2: Validate ALL principals (user + groups) on these workspaces with aggregate filtering
+        let workspace_pairs = self.validate_principals_on_resource_ids(
+            tenant,
+            principals,
+            &all_workspace_ids,
+            "workspace"
+        ).await?;
+
+        info!("  ⏱ validate workspaces: {:?} - {} pairs (user + groups, {} workspaces)",
+              t1.elapsed(), workspace_pairs.len(), all_workspace_ids.len());
+
+        // Add validated pairs (no need to check in main loop!)
+        for (principal_id, principal_type, ws_id) in &workspace_pairs {
+            validated_pairs.push((*principal_id, *principal_type, *ws_id, RESOURCE_TYPE_WORKSPACE));
         }
-
-        // Direct: Workspace's portfolios
-        let t2 = std::time::Instant::now();
-        for ws_id in &workspace_ids {
-            let pf_pairs = self.find_matched_resources(tenant, "workspace", *ws_id, "portfolio", group_ids).await?;
-            let pf_ids: Vec<u32> = pf_pairs.iter().map(|(_, _, pf_id)| *pf_id).collect();
-            for pf_id in pf_ids {
-                direct.push(AnyResource::portfolio(pf_id));
-            }
-        }
-        info!("  ⏱ find_matched_resources(portfolio): {:?}", t2.elapsed());
 
         // Transitive: Collections (ALREADY VALIDATED!)
         // Check ALL principals (user + groups) on collections
@@ -265,6 +265,48 @@ impl ComputeEngine {
         // Need to reconstruct principal type from principals list
         for (principal_id, principal_type, coll_id) in &collection_pairs {
             validated_pairs.push((*principal_id, *principal_type, *coll_id, RESOURCE_TYPE_COLLECTION));
+        }
+
+        // Direct: Workspace's portfolios - Get ALL portfolios, then validate with aggregate filtering
+        let t2 = std::time::Instant::now();
+
+        // Step 1: Get ALL portfolio IDs from validated workspaces
+        let validated_workspace_ids: Vec<u32> = workspace_pairs.iter()
+            .map(|(_, _, ws_id)| *ws_id)
+            .collect();
+
+        let mut all_portfolio_ids = Vec::new();
+        if !validated_workspace_ids.is_empty() {
+            let mut conn_pf = self.pool.get().await?;
+            let mut pf_pipe = redis::pipe();
+            for ws_id in &validated_workspace_ids {
+                let set_key = format!("set:workspace2portfolio:{}:{}", tenant, ws_id);
+                pf_pipe.smembers(&set_key);
+            }
+            let pf_results: Vec<Vec<u32>> = pf_pipe.query_async(&mut *conn_pf).await?;
+            for pf_ids in pf_results {
+                all_portfolio_ids.extend(pf_ids);
+            }
+        }
+
+        // Step 2: Validate ALL principals on these portfolios with aggregate filtering
+        let portfolio_pairs = if !all_portfolio_ids.is_empty() {
+            self.validate_principals_on_resource_ids(
+                tenant,
+                principals,
+                &all_portfolio_ids,
+                "portfolio"
+            ).await?
+        } else {
+            vec![]
+        };
+
+        info!("  ⏱ validate portfolios: {:?} - {} pairs (user + groups, {} portfolios)",
+              t2.elapsed(), portfolio_pairs.len(), all_portfolio_ids.len());
+
+        // Add validated pairs (no need to check in main loop!)
+        for (principal_id, principal_type, pf_id) in &portfolio_pairs {
+            validated_pairs.push((*principal_id, *principal_type, *pf_id, RESOURCE_TYPE_PORTFOLIO));
         }
 
         // Cascading: Collection workspaces (FETCH-TO-RUST OPTIMIZED!)
@@ -550,7 +592,7 @@ impl ComputeEngine {
         // Check if this is a SET-based containment relationship (low cardinality)
         let is_set_containment = matches!(
             (from_type, to_type),
-            ("collection", "workspace") | ("workspace", "portfolio")
+            ("grid", "workspace") | ("collection", "workspace") | ("workspace", "portfolio")
         );
 
         if is_set_containment {
@@ -696,6 +738,7 @@ impl ComputeEngine {
         }
 
         // Step 1: Pipeline - Load aggregate indexes for BOTH user and group (1 RTT)
+        // Aggregates tell us which principals have ANY grants in each chunk
         let t_agg = std::time::Instant::now();
         let has_users = principals.iter().any(|p| matches!(p, AnyPrincipal::User(_)));
         let has_groups = principals.iter().any(|p| matches!(p, AnyPrincipal::Group(_)));
@@ -729,7 +772,7 @@ impl ComputeEngine {
         }
         info!("    ⏱ get aggregates: {:?} (user: {}, group: {})", t_agg.elapsed(), has_users, has_groups);
 
-        // Group principals by type for filtering
+        // Group principals by type
         let user_ids: Vec<u32> = principals.iter()
             .filter_map(|p| match p {
                 AnyPrincipal::User(u) => Some(u.id()),
@@ -737,7 +780,7 @@ impl ComputeEngine {
             })
             .collect();
 
-        let group_ids: Vec<u32> = principals.iter()
+        let group_ids_local: Vec<u32> = principals.iter()
             .filter_map(|p| match p {
                 AnyPrincipal::Group(g) => Some(g.id()),
                 _ => None,
@@ -749,7 +792,7 @@ impl ComputeEngine {
         let mut operations: Vec<(u32, AnyPrincipal)> = Vec::new();
 
         for (i, chunk) in resource_chunks.iter().enumerate() {
-            // Filter users using user aggregate
+            // Filter users using user aggregate (only fetch bitmaps if they have grants in this chunk)
             if has_users {
                 let relevant_users = &agg_results_user[i];
                 for &user_id in user_ids.iter().filter(|&&uid| relevant_users.contains(&uid)) {
@@ -757,10 +800,10 @@ impl ComputeEngine {
                 }
             }
 
-            // Filter groups using group aggregate
+            // Filter groups using group aggregate (only fetch bitmaps if they have grants in this chunk)
             if has_groups {
                 let relevant_groups = &agg_results_group[i];
-                for &group_id in group_ids.iter().filter(|&&gid| relevant_groups.contains(&gid)) {
+                for &group_id in group_ids_local.iter().filter(|&&gid| relevant_groups.contains(&gid)) {
                     operations.push((*chunk, AnyPrincipal::group(group_id)));
                 }
             }
@@ -768,8 +811,8 @@ impl ComputeEngine {
 
         let agg_total: usize = agg_results_user.iter().map(|v| v.len()).sum::<usize>()
             + agg_results_group.iter().map(|v| v.len()).sum::<usize>();
-        info!("    ⏱ filter principals: {:?} - {} operations ({} users, {} groups, {} agg total)",
-              t_filter.elapsed(), operations.len(), user_ids.len(), group_ids.len(), agg_total);
+        info!("    ⏱ filter principals: {:?} - {} operations ({} users, {} groups, {} agg_total)",
+              t_filter.elapsed(), operations.len(), user_ids.len(), group_ids_local.len(), agg_total);
 
         if operations.is_empty() {
             return Ok(vec![]);
@@ -892,6 +935,134 @@ impl ComputeEngine {
         let groups: Vec<u32> = conn.smembers(&key).await?;
 
         Ok(groups)
+    }
+
+    /// Validate principals on specific resource IDs using aggregate filtering
+    /// This is for SET-based containment (grid→workspace, workspace→portfolio)
+    /// Takes resource IDs directly, calculates chunks, then uses aggregate filtering
+    async fn validate_principals_on_resource_ids(
+        &self,
+        tenant: &str,
+        principals: &[AnyPrincipal],
+        resource_ids: &[u32],
+        resource_type: &str,
+    ) -> Result<Vec<(u32, &'static str, u32)>> {
+        if resource_ids.is_empty() || principals.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut conn = self.pool.get().await?;
+
+        // Step 1: Calculate which chunks these resources are in
+        let mut resource_chunks = HashSet::new();
+        for &resource_id in resource_ids {
+            let (chunk, _) = BitmapKeys::chunk_and_offset(resource_id);
+            resource_chunks.insert(chunk);
+        }
+        let chunks_vec: Vec<u32> = resource_chunks.into_iter().collect();
+
+        // Step 2: Fetch aggregates for those chunks (which principals have grants?)
+        let has_users = principals.iter().any(|p| matches!(p, AnyPrincipal::User(_)));
+        let has_groups = principals.iter().any(|p| matches!(p, AnyPrincipal::Group(_)));
+
+        let mut agg_pipe = redis::pipe();
+        for chunk in &chunks_vec {
+            if has_users {
+                let user_agg_key = User::aggregate_key(tenant, resource_type, *chunk);
+                agg_pipe.smembers(&user_agg_key);
+            }
+            if has_groups {
+                let group_agg_key = Group::aggregate_key(tenant, resource_type, *chunk);
+                agg_pipe.smembers(&group_agg_key);
+            }
+        }
+        let agg_results_flat: Vec<Vec<u32>> = agg_pipe.query_async(&mut *conn).await?;
+
+        // Split results back into user/group aggregates
+        let mut agg_results_user = Vec::new();
+        let mut agg_results_group = Vec::new();
+        let mut flat_idx = 0;
+        for _chunk in &chunks_vec {
+            if has_users {
+                agg_results_user.push(agg_results_flat[flat_idx].clone());
+                flat_idx += 1;
+            }
+            if has_groups {
+                agg_results_group.push(agg_results_flat[flat_idx].clone());
+                flat_idx += 1;
+            }
+        }
+
+        // Step 3: Filter principals by aggregate
+        let user_ids: Vec<u32> = principals.iter()
+            .filter_map(|p| match p {
+                AnyPrincipal::User(u) => Some(u.id()),
+                _ => None,
+            })
+            .collect();
+
+        let group_ids: Vec<u32> = principals.iter()
+            .filter_map(|p| match p {
+                AnyPrincipal::Group(g) => Some(g.id()),
+                _ => None,
+            })
+            .collect();
+
+        let mut operations: Vec<(u32, AnyPrincipal)> = Vec::new();
+        for (i, chunk) in chunks_vec.iter().enumerate() {
+            // Filter users using user aggregate
+            if has_users {
+                let relevant_users = &agg_results_user[i];
+                for &user_id in user_ids.iter().filter(|&&uid| relevant_users.contains(&uid)) {
+                    operations.push((*chunk, AnyPrincipal::user(user_id)));
+                }
+            }
+
+            // Filter groups using group aggregate
+            if has_groups {
+                let relevant_groups = &agg_results_group[i];
+                for &group_id in group_ids.iter().filter(|&&gid| relevant_groups.contains(&gid)) {
+                    operations.push((*chunk, AnyPrincipal::group(group_id)));
+                }
+            }
+        }
+
+        if operations.is_empty() {
+            return Ok(vec![]);
+        }
+
+        // Step 4: Fetch only filtered bitmaps
+        let mut bitmap_pipe = redis::pipe();
+        for (chunk, principal) in &operations {
+            let key = principal.bitmap_key(tenant, resource_type, *chunk);
+            bitmap_pipe.get(&key);
+        }
+        let bitmaps: Vec<Option<Vec<u8>>> = bitmap_pipe.query_async(&mut *conn).await?;
+
+        // Step 5: Build bitmap map
+        let mut bitmap_map = HashMap::new();
+        for (i, (chunk, principal)) in operations.iter().enumerate() {
+            if let Some(bitmap) = &bitmaps[i] {
+                let key = (principal.id(), principal.principal_type(), *chunk);
+                bitmap_map.insert(key, bitmap.clone());
+            }
+        }
+
+        // Step 6: Check bits for specific resource IDs
+        let mut pairs = Vec::new();
+        for &resource_id in resource_ids {
+            let (chunk, offset) = BitmapKeys::chunk_and_offset(resource_id);
+            for principal in principals {
+                let key = (principal.id(), principal.principal_type(), chunk);
+                if let Some(bitmap) = bitmap_map.get(&key) {
+                    if check_bit(bitmap, offset) {
+                        pairs.push((principal.id(), principal.principal_type(), resource_id));
+                    }
+                }
+            }
+        }
+
+        Ok(pairs)
     }
 }
 

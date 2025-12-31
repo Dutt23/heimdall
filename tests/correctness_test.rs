@@ -469,3 +469,222 @@ async fn test_bitmap_group_grants_correctness() {
 
     assert!(agg.contains(&10), "Group 10 should be in aggregate index");
 }
+
+#[tokio::test]
+async fn test_user_grant_on_workspace_no_group_grants() {
+    // Scenario: User has direct grant on workspace, but NO groups have grants on that workspace
+    // This tests if we find workspaces that ONLY the user has access to
+    //
+    // Grid 9001 is in workspaces [7, 8]
+    // group:10 → workspace:7 ✅ (group has grant)
+    // user:742 → workspace:8 ✅ (ONLY user has grant, no groups!)
+    //
+    // Expected: Should find BOTH workspace:7 AND workspace:8
+
+    let pool = setup_test_redis().await;
+    clear_redis(&pool).await;
+
+    let store = BitmapStore::new(pool.clone());
+    let engine = ComputeEngine::new(pool.clone());
+
+    let tenant = get_unique_tenant();
+
+    // User in group 10
+    store.add(&tenant, "user:u_742", "group:g_10").await.unwrap();
+
+    // Grid in two workspaces
+    store.add(&tenant, "grid:r_9001", "workspace:w_7").await.unwrap();
+    store.add(&tenant, "grid:r_9001", "workspace:w_8").await.unwrap();
+
+    // group:10 has grant on workspace:7 ONLY
+    store.add(&tenant, "group:g_10", "workspace:w_7").await.unwrap();
+
+    // user:742 has direct grant on workspace:8 ONLY (no groups!)
+    store.add(&tenant, "user:u_742", "workspace:w_8").await.unwrap();
+
+    // Query
+    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+
+    // Debug output
+    println!("Tenant: {}", tenant);
+    println!("Returned {} pairs:", pairs.len());
+    for p in &pairs {
+        println!("  {} {} → {} {}", p.principal_type, p.principal_id, p.scope_type, p.scope_id);
+    }
+
+    // Find workspace pairs
+    let workspace_pairs: Vec<_> = pairs.iter()
+        .filter(|p| p.scope_type == "workspace")
+        .collect();
+
+    println!("Workspace pairs: {}", workspace_pairs.len());
+
+    // Should find BOTH workspaces
+    let workspace_7_found = workspace_pairs.iter().any(|p| p.scope_id == 7);
+    let workspace_8_found = workspace_pairs.iter().any(|p| p.scope_id == 8);
+
+    assert!(workspace_7_found, "Should find workspace:7 (group grant)");
+    assert!(workspace_8_found, "Should find workspace:8 (user grant) - BUG if this fails!");
+
+    // Verify the principals
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 10 && p.scope_id == 7),
+            "Should have group:10 → workspace:7");
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 742 && p.scope_id == 8),
+            "Should have user:742 → workspace:8");
+}
+
+#[tokio::test]
+async fn test_user_grant_on_portfolio_no_group_grants() {
+    // Scenario: User has direct grant on portfolio, but NO groups have grants
+    // Grid 9001 → workspace:7 → portfolio:3
+    // user:742 → portfolio:3 ✅ (ONLY user has grant, no groups!)
+    // Expected: Should find portfolio:3
+
+    let pool = setup_test_redis().await;
+    clear_redis(&pool).await;
+
+    let store = BitmapStore::new(pool.clone());
+    let engine = ComputeEngine::new(pool.clone());
+
+    let tenant = get_unique_tenant();
+
+    // User in group 10
+    store.add(&tenant, "user:u_742", "group:g_10").await.unwrap();
+
+    // Grid → workspace → portfolio chain
+    store.add(&tenant, "grid:r_9001", "workspace:w_7").await.unwrap();
+    store.add(&tenant, "workspace:w_7", "portfolio:p_3").await.unwrap();
+
+    // Group has grant on workspace (so workspace:7 is found)
+    store.add(&tenant, "group:g_10", "workspace:w_7").await.unwrap();
+
+    // ONLY user has grant on portfolio:3 (no groups!)
+    store.add(&tenant, "user:u_742", "portfolio:p_3").await.unwrap();
+
+    // Query
+    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+
+    println!("Returned {} pairs:", pairs.len());
+    for p in &pairs {
+        println!("  {} {} → {} {}", p.principal_type, p.principal_id, p.scope_type, p.scope_id);
+    }
+
+    // Find portfolio pairs
+    let portfolio_pairs: Vec<_> = pairs.iter()
+        .filter(|p| p.scope_type == "portfolio")
+        .collect();
+
+    assert!(!portfolio_pairs.is_empty(), "Should find portfolio:3 (user grant) - BUG if this fails!");
+    assert!(portfolio_pairs.iter().any(|p| p.principal_id == 742 && p.scope_id == 3),
+            "Should have user:742 → portfolio:3");
+}
+
+#[tokio::test]
+async fn test_grid_direct_workspace_no_collections() {
+    // Scenario: Grid has DIRECT workspace membership (not through collections)
+    // Tests the grid→workspace direct path
+    // Grid 9001 directly in workspace:7 (no collections involved)
+    // group:10 → workspace:7 ✅
+    // user:742 → workspace:7 ✅
+    // Expected: Both should be found
+
+    let pool = setup_test_redis().await;
+    clear_redis(&pool).await;
+
+    let store = BitmapStore::new(pool.clone());
+    let engine = ComputeEngine::new(pool.clone());
+
+    let tenant = get_unique_tenant();
+
+    // User in group 10
+    store.add(&tenant, "user:u_742", "group:g_10").await.unwrap();
+
+    // Grid DIRECTLY in workspace (no collections!)
+    store.add(&tenant, "grid:r_9001", "workspace:w_7").await.unwrap();
+
+    // Both user and group have grants
+    store.add(&tenant, "group:g_10", "workspace:w_7").await.unwrap();
+    store.add(&tenant, "user:u_742", "workspace:w_7").await.unwrap();
+
+    // Query
+    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+
+    println!("Returned {} pairs:", pairs.len());
+    for p in &pairs {
+        println!("  {} {} → {} {}", p.principal_type, p.principal_id, p.scope_type, p.scope_id);
+    }
+
+    let workspace_pairs: Vec<_> = pairs.iter()
+        .filter(|p| p.scope_type == "workspace")
+        .collect();
+
+    assert_eq!(workspace_pairs.len(), 2, "Should find 2 workspace pairs (user + group)");
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 10 && p.scope_id == 7),
+            "Should have group:10 → workspace:7");
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 742 && p.scope_id == 7),
+            "Should have user:742 → workspace:7");
+}
+
+#[tokio::test]
+async fn test_mixed_workspace_grants() {
+    // Scenario: Multiple workspaces with different grant patterns
+    // workspace:7 - both user and groups have grants
+    // workspace:8 - ONLY user has grant
+    // workspace:9 - ONLY groups have grants
+    // Expected: Find all 3 workspaces
+
+    let pool = setup_test_redis().await;
+    clear_redis(&pool).await;
+
+    let store = BitmapStore::new(pool.clone());
+    let engine = ComputeEngine::new(pool.clone());
+
+    let tenant = get_unique_tenant();
+
+    // User in groups
+    store.add(&tenant, "user:u_742", "group:g_10").await.unwrap();
+    store.add(&tenant, "user:u_742", "group:g_20").await.unwrap();
+
+    // Grid in 3 workspaces
+    store.add(&tenant, "grid:r_9001", "workspace:w_7").await.unwrap();
+    store.add(&tenant, "grid:r_9001", "workspace:w_8").await.unwrap();
+    store.add(&tenant, "grid:r_9001", "workspace:w_9").await.unwrap();
+
+    // workspace:7 - both user and groups
+    store.add(&tenant, "user:u_742", "workspace:w_7").await.unwrap();
+    store.add(&tenant, "group:g_10", "workspace:w_7").await.unwrap();
+    store.add(&tenant, "group:g_20", "workspace:w_7").await.unwrap();
+
+    // workspace:8 - ONLY user (no groups!)
+    store.add(&tenant, "user:u_742", "workspace:w_8").await.unwrap();
+
+    // workspace:9 - ONLY groups (no user!)
+    store.add(&tenant, "group:g_10", "workspace:w_9").await.unwrap();
+
+    // Query
+    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+
+    println!("Returned {} pairs:", pairs.len());
+    for p in &pairs {
+        println!("  {} {} → {} {}", p.principal_type, p.principal_id, p.scope_type, p.scope_id);
+    }
+
+    let workspace_pairs: Vec<_> = pairs.iter()
+        .filter(|p| p.scope_type == "workspace")
+        .collect();
+
+    println!("Workspace pairs: {}", workspace_pairs.len());
+
+    // Should find ALL 3 workspaces
+    assert!(workspace_pairs.iter().any(|p| p.scope_id == 7), "Should find workspace:7 (user + groups)");
+    assert!(workspace_pairs.iter().any(|p| p.scope_id == 8), "Should find workspace:8 (user only) - BUG if fails!");
+    assert!(workspace_pairs.iter().any(|p| p.scope_id == 9), "Should find workspace:9 (groups only)");
+
+    // Verify specific grants
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 742 && p.scope_id == 7), "user:742 → ws:7");
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 10 && p.scope_id == 7), "group:10 → ws:7");
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 20 && p.scope_id == 7), "group:20 → ws:7");
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 742 && p.scope_id == 8), "user:742 → ws:8");
+    assert!(workspace_pairs.iter().any(|p| p.principal_id == 10 && p.scope_id == 9), "group:10 → ws:9");
+}
+

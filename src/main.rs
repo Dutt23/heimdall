@@ -6,7 +6,7 @@ use authz_cache::{
 use axum::{routing::{get, post}, Router};
 use deadpool_redis::{Config as RedisConfig, Runtime};
 use std::sync::Arc;
-use tower_http::{trace::TraceLayer, compression::CompressionLayer};
+use tower_http::trace::TraceLayer;
 use tracing::info;
 
 fn main() -> anyhow::Result<()> {
