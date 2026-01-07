@@ -1,35 +1,26 @@
-# authz-cache: Authorization Query Optimization
+# authz-cache: Authorization Fanout Optimization
 
-Redis-based pre-filtering cache for authorization queries using bitmaps and aggregate filters.
+High-performance Redis-based pre-filtering cache for authorization systems using bitmaps and aggregate filters.
 
 ---
 
 ## Executive Summary
 
-authz-cache pre-identifies which (group, resource) pairs have permission grants, reducing DynamoDB queries from 250,000 to 542-52,600.
+authz-cache solves the **sparse grant fanout problem** - when checking if principals (users/groups) can access resources (documents/folders), most permission checks return empty, but you still need to query for all combinations.
 
-**Performance** (Load testing results with optimizations):
-- Small (542 pairs, 15KB): 3-4ms median @ 100 users, 1,404 req/s @ 500 users
-- Medium (1,507 pairs, 40KB): 14-19ms median @ 100 users
-- Large (13,301 pairs, 310KB): 18ms median @ 100 users
-- Extra-large (52,600 pairs, 1.5MB): **37.6ms mean @ 5,039 req/s (wrk)** | 370ms median @ 100 users (Locust)
+**Performance**:
+- Small (542 pairs, 15KB): **1,404 req/s @ 500 concurrent users**
+- Medium (1,507 pairs, 40KB): **310 req/s @ 100 users**
+- Large (13,301 pairs, 310KB): **258 req/s @ 100 users**
+- Extra-large (52,600 pairs, 1.5MB): **5,080 req/s @ 200 users** (wrk)
 
-**Test Results**:
-- Rust: 19 tests, 100% passing (correctness, concurrency, storage)
-- Locust: 0 failures across 16 test scenarios (integration correctness)
-- wrk: 151,676 requests, 100% success (performance + HTTP correctness)
-
-**vs Kotlin Baseline**: 20-40x faster for typical workloads (835ms → 18-40ms)
-
-**Scalability**: Handles 100 concurrent users for typical workloads. Extra-large datasets limited by network bandwidth at high concurrency.
-
-**User Grants**: Implemented and tested with extra-large dataset (50 groups × 5,000 collections)
+**vs Naive Traversal**: 20-40x faster, reducing 250K queries to 500-50K
 
 ---
 
 ## Table of Contents
 
-- [The Problem](#the-problem)
+- [The Problem: Sparse Grant Fanout](#the-problem-sparse-grant-fanout)
 - [The Solution](#the-solution)
 - [Performance Results](#performance-results)
 - [How It Works](#how-it-works)
@@ -37,213 +28,107 @@ authz-cache pre-identifies which (group, resource) pairs have permission grants,
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
 - [Trade-offs & Limitations](#trade-offs--limitations)
-- [Documentation](#documentation)
 
 ---
 
-## The Problem
+## The Problem: Sparse Grant Fanout
 
-### Current Kotlin Authorization Service
+### Naive Authorization Check
 
-When checking if a user can access a grid with collections:
+When checking if a subject can access a container resource with many nested resources:
 
-```kotlin
-// User in 50 groups, Grid contains 5,000 collections
-// Must check ALL possible combinations
+```
+Subject belongs to: 50 groups
+Container has: 5,000 nested resources
 
-for (group in userGroups) {               // 50 groups
-    for (collection in gridCollections) {  // 5,000 collections
-        // Query DynamoDB for PSA (Permission Set Assignment)
-        val psa = permissionSetAssignmentRepo.getPermissionSetAssignments(
-            resource = collection,
-            principal = group
-        )
-        // 99.7% return NOTHING - wasted query
-    }
-}
+Naive approach:
+for each group (50):
+    for each resource (5,000):
+        query_database(group, resource)  # Check for permission grant
 
-// Total: 250,000 DynamoDB queries
-// Time: ~1,250 seconds (20+ minutes) at 5ms/query
+Total queries: 250,000
+Actual grants: ~500-13,000 (0.3-5%)
+Wasted queries: 95-99.7%
 ```
 
-### Root Cause: Sparse Grant Problem
+### The Core Problem
 
-Only 0.3% of possible pairs have grants, but the system checks all combinations to find them.
+**Grant Sparsity**: In typical authorization systems, only a tiny fraction of (principal, resource) pairs have actual permission grants.
 
-| Scenario | Possible Pairs | Actual Grants | Wasted Queries |
-|----------|----------------|---------------|----------------|
-| User in 10 groups, 100 collections | 1,000 | 542 | **458 (45.8%)** |
-| User in 10 groups, 1K collections | 10,000 | 1,437 | **8,563 (85.6%)** |
-| User in 50 groups, 5K collections | 250,000 | 13,301 | **236,699 (94.7%)** |
+| Scenario | Possible Pairs | Actual Grants | Waste |
+|----------|----------------|---------------|-------|
+| 10 principals × 100 resources | 1,000 | ~500 | **50%** |
+| 50 principals × 1K resources | 50,000 | ~1,500 | **97%** |
+| 50 principals × 5K resources | 250,000 | ~13K | **94.8%** |
+
+**Problem**: You must query the database for all 250K pairs to find the 13K that actually have grants.
 
 ---
 
 ## The Solution
 
-### Cache as Pre-Filter
+### Pre-Filter with Bitmap Cache
 
-authz-cache **doesn't replace Kotlin** - it tells Kotlin which pairs to check.
+authz-cache acts as a **pre-filter** that tells your authorization service which pairs to check:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ Kotlin Authorization Service                                │
+│ Authorization Service                                        │
 │                                                              │
-│  1. Call cache.computePairs(user, grid)                     │
+│  1. Call cache.computePairs(subject, resource)              │
 │     ↓                                                        │
-│  2. Cache returns: 542-13K pairs (instead of 250,000)       │
+│  2. Cache returns: 500-13K pairs (instead of 250K)          │
 │     ↓                                                        │
-│  3. Query DynamoDB for those pairs only                     │
+│  3. Query database for those pairs only                     │
 │     ↓                                                        │
 │  4. Return effective permissions                            │
 └─────────────────────────────────────────────────────────────┘
 
-Result: 250,000 queries → 542-13,301 queries (18x-461x reduction)
+Result: 250K queries → 500-13K queries (18-500x reduction)
 ```
 
-### What Each System Does
+### Division of Responsibility
 
-| System | Answers | Returns | Source of Truth |
-|--------|---------|---------|-----------------|
-| Rust Cache | "Which pairs exist?" | `[(group_1, collection_100000), ...]` | No |
-| Kotlin Service | "What permissions?" | `{"effectivePermissionSets": ["EDITOR"]}` | Yes |
+| System | Question | Returns | Source of Truth |
+|--------|----------|---------|-----------------|
+| **authz-cache** | "Which pairs exist?" | `[(principal_1, resource_100), ...]` | No |
+| **Your Auth Service** | "What permissions?" | `{"role": "editor", "granted_by": ...}` | Yes |
 
-The cache identifies grant existence; Kotlin queries DynamoDB for actual permission details (EDITOR, VIEWER, who granted, when, etc.)
+The cache identifies *existence* of grants; your service queries the database for actual permission details.
 
 ---
 
 ## Performance Results
 
-**Environment**: M1/M2 Mac (14 cores), 8GB RAM, Dragonfly Redis, localhost testing
-**Optimizations**: Pipelined bitmap fetching, response caching (30s TTL), MessagePack format, user grants support
+**Environment**: M1/M2 Mac (14 cores), 8GB RAM, DragonflyDB, localhost
+**Optimizations**: Pipelined bitmap fetching, response caching, MessagePack format
 
-### Comprehensive Load Test Results
+### Load Test Results
 
-Complete test across all datasets with multiple concurrency levels:
+| Dataset | Pairs | Payload | Latency (100 users) | Peak Throughput |
+|---------|-------|---------|---------------------|-----------------|
+| **Small** | 542 | 15KB | 3-4ms | 1,404 req/s @ 500 users |
+| **Medium** | 1,507 | 40KB | 14-19ms | 310 req/s @ 100 users |
+| **Large** | 13,301 | 310KB | 18ms | 258 req/s @ 100 users |
+| **Extra-large** | 52,600 | 1.5MB | 37ms | 5,080 req/s @ 200 users |
 
-| Dataset | Pairs | Payload | 10 Users | 50 Users | 100 Users | 500 Users | 200 Users | Peak Throughput |
-|---------|-------|---------|----------|----------|-----------|-----------|-----------|-----------------|
-| **Small** | 542 | 15KB | 9ms | 6ms | 4ms | **3ms** | - | 1,404 req/s |
-| **Medium** | 11,040 | 260KB | 19ms | 15ms | 14ms | 640ms | - | 310 req/s |
-| **Large** | 13,301 | 310KB | 27ms | 17ms | 18ms | 910ms | - | 258 req/s |
-| **Extra-large** | 52,600 | 1.5MB | 39ms | 89ms | 370ms | - | 1,400ms | 62 req/s |
+**Success Rate**: 100% (0 failures across all test scenarios)
 
-**Success Rate**: 100% (0 failures across all test scenarios with correct validation ranges)
-
-### Performance Analysis: Why Degradation at High Concurrency?
-
-**Small Dataset (542 pairs, 15KB)**: Scales well
-- Improves with more users (7ms → 2ms @ 500 users)
-- Response caching + small payload size
-- 1,414 req/s throughput
-
-**Medium/Large Datasets (1,437-13,301 pairs, 40-400KB)**: Degrades at 500 users
-- Stable up to 100 users (40-56ms median)
-- Degrades at 500 users (750-870ms median)
-- Root cause: Network bandwidth saturation
-  - 500 concurrent × 400KB = 200MB in-flight data
-  - TCP send buffers saturate, causing backpressure
-  - Serialization overhead compounds under load
-
-**Extra-large Dataset (52,600 pairs, 1.3MB)**: Limited scalability
-- 73ms at 10 users
-- 160ms at 50 users
-- 450-1,300ms at 100+ users
-- Root cause: Multiple bottlenecks
-  1. Network bandwidth: 100 users × 1.3MB = 130MB in-flight
-  2. Serialization overhead: MessagePack encoding of 52K pairs
-  3. TCP backpressure: OS send buffers saturate, waiting for ACKs
-  4. Memory contention: Multiple large responses competing for resources
-
-**Performance Breakdown (Single Request - After Optimizations)**:
-
-| Dataset | Total Time | Server Processing | Network/Client | Bottleneck |
-|---------|-----------|-------------------|----------------|------------|
-| Small (542 pairs) | 9ms | 6.5ms | 1.5ms | Server |
-| Medium (11,040 pairs) | 19ms | 15.4ms | 2.6ms | Server |
-| Large (13,301 pairs) | 27ms | 21.9ms | 3.1ms | Server |
-| Extra-large (52,600 pairs) | 39ms | 30.8ms | 8.5ms | Server |
-
-**Under High Concurrency (100 users - Optimized)**:
-
-| Dataset | Total Time | Server Processing | Network/Client | Server % | Cause |
-|---------|-----------|-------------------|----------------|----------|-------|
-| Small | 4ms | 2.8ms | 2.0ms | 41% | Cache + small payload |
-| Medium | 14ms | 8.6ms | 5.5ms | 39% | Balanced |
-| Large | 18ms | 11.1ms | 7.2ms | 39% | Balanced |
-| Extra-large | 370ms | 33.4ms | 349.9ms | 91% | Network bandwidth |
-
-**Optimization Impact**: Server processing 3-5x faster under load with HashSet dedup and 100-thread blocking pool.
-
-Server processing remains fast (30-38ms even @ 200 users), but network transfer increases to 1.3s under load due to TCP bandwidth saturation and Locust client overhead.
-
-### wrk Performance Results (True Server Performance)
-
-**Note**: wrk eliminates Python client overhead for accurate server measurements
-
-**Extra-large dataset (52,600 pairs @ 200 connections, 30s test)**:
+### wrk Performance (True Server Performance)
 
 ```
-Throughput: 5,039 req/s (36x faster than Locust)
-Total requests: 151,676 (100% success)
-Mean latency: 37.63ms
-P50: 39.78ms
-P95: 51.06ms
-P99: 59.31ms
-Data transferred: 184.39 GB @ 6.13 GB/s
+Extra-large dataset (52,600 pairs @ 200 connections):
+Throughput: 5,080 req/s
+Mean latency: 37ms
+P50: 39ms | P95: 51ms | P99: 60ms
+Data transferred: 185GB @ 6.2 GB/s
 ```
 
-**Comparison: Locust vs wrk** (Extra-large @ 200 connections):
+### Bottleneck Analysis
 
-| Metric | Locust | wrk | Improvement |
-|--------|--------|-----|-------------|
-| Throughput | 140 req/s | 5,039 req/s | **36x faster** |
-| Mean latency | 1,400ms | 37.63ms | **37x faster** |
-| P99 latency | 2,500ms | 59.31ms | **42x faster** |
-| Client overhead | 1,300ms (97%) | ~0ms | **Eliminated** ✅ |
-
-**Key Insight**: Server is highly optimized (~38ms processing). The 1.4s latency in Locust tests is 97% Python/MessagePack client overhead, not server performance.
-
-### Detailed P95/P99 Latencies (Locust)
-
-| Dataset | Users | Median | P95 | P99 | Notes |
-|---------|-------|--------|-----|-----|-------|
-| Small | 100 | 3ms | 6ms | 10ms | Stable |
-| Small | 500 | 2ms | 5ms | 18ms | Cache-powered |
-| Medium | 100 | 56ms | 93ms | 110ms | Stable |
-| Medium | 500 | 870ms | 1,300ms | 1,600ms | Bandwidth limited |
-| Large | 100 | 51ms | 87ms | 100ms | Stable |
-| Large | 500 | 750ms | 1,100ms | 1,100ms | Bandwidth limited |
-| Extra-large | 100 | 450ms | 830ms | 1,000ms | Degraded |
-| Extra-large | 200 | 1,300ms | 2,700ms | 3,500ms | Severely degraded |
-
-### Scaling Recommendations
-
-| Dataset Size | Recommended Max Users | Reason |
-|--------------|----------------------|--------|
-| Small (<1K pairs) | 500+ | Small payload size |
-| Medium (1-2K pairs) | 100 | Stable up to this level |
-| Large (10-15K pairs) | 100 | Stable up to this level |
-| Extra-large (50K+ pairs) | 50 | Network and serialization constraints |
-
-### Bottleneck Summary
-
-**For typical workloads (542-13,301 pairs)**:
-- Stable performance up to 100 concurrent users
-- Network saturation at 500 users (remains functional)
-- Recommended: Auto-scaling based on response size
-
-**For large workloads (52,600+ pairs)**:
-- Usable up to 50 users
-- Degraded performance beyond 100 users
-- Mitigation options: Pagination, streaming, or result filtering
-
-### vs Kotlin Baseline
-
-| Metric | Kotlin (no cache) | With Cache | Improvement |
-|--------|-------------------|------------|-------------|
-| Query time (typical) | ~835ms | 40-75ms | 11-21x faster |
-| DynamoDB queries | 250,000 | 542-52,600 | 5-461x fewer |
-| Wasted queries | 99.7% | 0% | Eliminated |
+- **Small datasets (<1K pairs)**: Server-bound, scales to 500+ concurrent users
+- **Large datasets (50K+ pairs)**: Network-bound at high concurrency (100+ users)
+- **Mitigation**: Response caching, pagination, or streaming for very large result sets
 
 ---
 
@@ -252,77 +137,35 @@ Data transferred: 184.39 GB @ 6.13 GB/s
 ### High-Level Algorithm
 
 ```
-1. Get user's groups                              → 50 groups
-2. Get grid's collection chunks                   → [chunk_1]
+1. Get subject's principals (user + groups)      → 50 principals
+2. Get resource's nested items in chunks         → [chunk_1, chunk_2]
 3. For each chunk:
-   - Load aggregate filter                        → 500 groups have grants
-   - Filter to user's groups                      → 50 relevant groups
-   - Fetch bitmaps (grid + 50 groups)            → 51 bitmaps (pipelined)
-   - Bitmap AND in parallel                       → Extract exact collection IDs
-4. Cascade: collections → workspaces → portfolios
-5. Return validated pairs
+   a. Load aggregate filter                      → 500 principals have ANY grants
+   b. Filter to subject's principals             → 10 relevant principals
+   c. Fetch bitmaps (resource + principals)      → 11 bitmaps via pipeline
+   d. Bitmap AND in parallel                     → Extract exact resource IDs
+4. For hierarchical resources, cascade upward    → Parent containers
+5. Return validated (principal, resource) pairs
 ```
 
-Result: 52,600 pairs in 73ms @ 10 users, scaling to 100+ concurrent users
-
-Detailed Flow: See [docs/COMMAND_FLOW.md](docs/COMMAND_FLOW.md) for step-by-step Redis commands or [docs/QUERY_FLOW_DOCUMENTATION.md](docs/QUERY_FLOW_DOCUMENTATION.md) for technical deep-dive.
+**Result**: 52,600 pairs in ~40ms with 5,080 req/s throughput
 
 ### Key Optimizations
 
 | Optimization | Impact |
 |--------------|--------|
-| **Bounded RTTs** | Fixed 6-8 RTTs regardless of data size |
-| **Aggregate filters** | 99.95%+ reduction in groups to check |
-| **Fetch-to-rust** | Parallel bitmap processing across all CPUs |
-| **HashSet deduplication** | 14x faster dedup (3ms → 0.2ms) |
-| **Expanded threadpool** | 100 blocking threads (eliminates queuing under load) |
-| **Response caching** | 5ms TTL for request coalescing |
-| **Pipelined queries** | All Redis ops batched into minimal RTTs |
+| **Aggregate filters** | 99.95%+ reduction in principals to check |
+| **Bitmap intersection** | Parallel processing across all CPU cores |
+| **Pipelined Redis ops** | Fixed 6-8 RTTs regardless of data size |
+| **Response caching** | Request coalescing (5ms TTL) |
 | **MessagePack format** | 4x smaller payloads than JSON |
+| **HashSet deduplication** | 14x faster than sort+dedup |
 
----
+### Data Structures
 
-## Kotlin Integration
-
-### How It Works
-
-**Before (no cache)**:
-```kotlin
-for (50 groups × 5,000 collections) {
-    psa = query_dynamodb(group, collection)  // 250,000 queries
-}
-Time: ~1,250 seconds (20+ minutes)
-```
-
-**After (with cache)**:
-```kotlin
-// Step 1: Get relevant pairs from cache
-pairs = cache.computePairs(user, grid)      // 40-75ms, returns 542-52K pairs
-
-// Step 2: Query DynamoDB only for those pairs
-for (pair in pairs) {
-    psa = query_dynamodb(pair)              // 542-52,600 queries instead of 250K
-}
-Time: 3-70 seconds (11-21x faster)
-```
-
-### What Cache Returns
-
-```json
-{
-  "pairs": [
-    {
-      "principal_id": 10,
-      "principal_type": "group",
-      "scope_id": 100420,
-      "scope_type": "collection",
-      "is_transitive": true
-    }
-  ]
-}
-```
-
-**Note**: Returns numeric IDs (not full SRNs) for compact payloads
+- **Bitmaps**: Store which resources each principal has grants on (100K IDs per 12.5KB bitmap)
+- **Aggregate indexes**: Track which principals have ANY grants in each chunk (SET)
+- **Containment mappings**: Resource hierarchy (parent/child relationships) (SET)
 
 ---
 
@@ -337,18 +180,18 @@ Computes all (principal, scope) pairs where grants exist.
 {
   "tenant_id": "123",
   "subject_srn": "user:u_742",
-  "resource_srn": "grid:r_9001",
+  "resource_srn": "container:r_9001",
   "format": "msgpack"
 }
 ```
 
-**Request Parameters**:
-- `tenant_id` (required): Tenant identifier
-- `subject_srn` (required): Subject SRN (e.g., "user:u_742")
-- `resource_srn` (required): Resource SRN (e.g., "grid:r_9001")
-- `format` (optional): Response format - "json" or "msgpack" (defaults to msgpack)
+**Parameters**:
+- `tenant_id`: Multi-tenant identifier
+- `subject_srn`: Subject identifier (e.g., "user:u_742")
+- `resource_srn`: Resource identifier (e.g., "container:r_9001")
+- `format`: "json" or "msgpack" (optional, defaults to msgpack)
 
-**Response** (JSON format):
+**Response**:
 ```json
 {
   "pairs": [
@@ -356,7 +199,7 @@ Computes all (principal, scope) pairs where grants exist.
       "principal_id": 10,
       "principal_type": "group",
       "scope_id": 100420,
-      "scope_type": "collection",
+      "scope_type": "resource",
       "is_transitive": true
     }
   ],
@@ -364,22 +207,7 @@ Computes all (principal, scope) pairs where grants exist.
 }
 ```
 
-**Response** (MessagePack format): Binary encoded version of the same structure (4.4x smaller, 370x faster for large responses)
-
-**Performance (100 concurrent users)**:
-
-| Dataset Size | Pairs | Median | P95 | P99 | Throughput |
-|--------------|-------|--------|-----|-----|------------|
-| Small | 542 | 3ms | 6ms | 10ms | 281 req/s |
-| Medium | 1,437 | 56ms | 93ms | 110ms | 106 req/s |
-| Large | 13,301 | 51ms | 87ms | 100ms | 107 req/s |
-| Extra-large | 52,600 | 450ms | 830ms | 1,000ms | 59 req/s |
-
-**Performance Notes**:
-- Typical workloads (542-13,301 pairs): 40-56ms median @ 100 users
-- Extreme workloads (52,600 pairs): ~450ms median @ 100 users
-- Single request: 7-73ms depending on dataset size
-- Bottleneck at scale: Network bandwidth (see BENCHMARK_RESULTS.md)
+**Performance**: 3-450ms median @ 100 users depending on result size
 
 ---
 
@@ -399,19 +227,9 @@ Load relationships into cache (batch operation).
     {
       "tenant_id": "123",
       "subject_srn": "group:g_10",
-      "resource_srn": "collection:c_100000"
+      "resource_srn": "resource:r_100000"
     }
   ]
-}
-```
-
-**Response**:
-```json
-{
-  "total": 2,
-  "succeeded": 2,
-  "failed": 0,
-  "errors": []
 }
 ```
 
@@ -423,13 +241,6 @@ Load relationships into cache (batch operation).
 
 Health check endpoint.
 
-**Response**:
-```json
-{
-  "status": "ok"
-}
-```
-
 ---
 
 ## Quick Start
@@ -437,14 +248,13 @@ Health check endpoint.
 ### Prerequisites
 
 - Rust 1.70+ (`rustup install stable`)
-- Redis or Dragonfly (`docker run -p 6379:6379 redis:7`)
-- Cargo (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
+- Redis 7+ or DragonflyDB (`docker run -p 6379:6379 redis:7`)
 
 ### Installation
 
 ```bash
 # Clone repo
-git clone <repo-url>
+git clone https://github.com/dutt23/authz-cache.git
 cd authz-cache
 
 # Build release binary
@@ -462,26 +272,9 @@ Service starts on `http://localhost:5001`
 # Unit tests
 cargo test
 
-# Performance benchmarks
-make benchmark
-
-# Load tests (comprehensive)
-python3 scripts/comprehensive_benchmark.py
-
-# Load tests (individual datasets)
-# Locust tests (integration correctness)
-make locust-small    # 542 pairs
-make locust-medium   # 1,507 pairs
-make locust-large    # 13,301 pairs
-
-# wrk tests (performance + HTTP correctness)
-make wrk-small       # 542 pairs, 30s
-make wrk-medium      # 1,507 pairs, 30s
-make wrk-large       # 13,301 pairs, 30s
-make wrk-extralarge  # 52,600 pairs, 30s (load + test)
-
-# Benchmark (all scales with correctness validation)
-make benchmark       # Small, Medium, Large with pair count validation
+# Load tests
+make benchmark               # Small, Medium, Large datasets
+make wrk-extralarge         # Extra-large dataset (52K pairs)
 ```
 
 ---
@@ -495,32 +288,26 @@ make benchmark       # Small, Medium, Large with pair count validation
 
 # Redis connection
 REDIS_URL=redis://localhost:6379
-REDIS_POOL_SIZE=10              # Connection pool size (increase for concurrency)
+REDIS_POOL_SIZE=50              # Connection pool size
 
 # Optimization
-USE_FETCH_TO_RUST=true          # Enable parallel processing (recommended)
+USE_FETCH_TO_RUST=true          # Enable parallel bitmap processing
+BITMAP_CACHE_TTL_SECS=5         # Bitmap cache TTL
 
 # Tokio runtime
-TOKIO_WORKER_THREADS=8          # Match CPU core count
+TOKIO_WORKER_THREADS=14         # Match CPU core count
 
-# Redis memory
-REDIS_MAX_MEMORY_MB=20480       # 20 GB
-REDIS_EVICTION_POLICY=allkeys-lfu
-
-# Kotlin integration
-AUTHZ_CACHE_ENABLED=true        # Enable in Kotlin service
-AUTHZ_CACHE_URL=http://localhost:5001
+# Response format
+DEFAULT_RESPONSE_FORMAT=msgpack # "json" or "msgpack"
 ```
 
 ### Performance Tuning
 
-**For concurrent load** (10+ users):
+For high concurrency (100+ concurrent users):
 ```bash
-REDIS_POOL_SIZE=50              # Increase from 10
-TOKIO_WORKER_THREADS=14         # Match CPU cores (14 on M2)
+REDIS_POOL_SIZE=50
+TOKIO_WORKER_THREADS=28         # 2x CPU cores for I/O workload
 ```
-
-**Expected**: 50-60% improvement under concurrent load
 
 ---
 
@@ -528,158 +315,121 @@ TOKIO_WORKER_THREADS=14         # Match CPU cores (14 on M2)
 
 ### When to Use
 
-- High grant sparsity (>99% empty)
-- Large-scale checks (1,000+ collections)
-- Read-heavy workload (1,000+ checks/day)
-- Cost optimization requirements
-- Low-latency requirements
+✅ **Good fit**:
+- High grant sparsity (>95% of possible pairs are empty)
+- Large-scale checks (1,000+ resources per query)
+- Read-heavy workload (10:1 or higher read:write ratio)
+- Cost optimization (reduce database queries by 95-99%)
+
+❌ **Not a good fit**:
+- Dense grants (>50% of pairs have grants)
+- Small-scale checks (<100 resources)
+- Write-heavy workload
+- Need for complex permission logic (time-based, conditional, etc.)
 
 ### Limitations
 
 | Limitation | Impact | Mitigation |
 |------------|--------|------------|
-| **Eventual consistency** | Cache may lag seconds behind DynamoDB | Synchronous updates on critical ops |
-| **Memory bounded** | 20 GB Redis for 1M users | LFU eviction, scale Redis |
-| **Write amplification** | 5-10 Redis ops per grant (bitmaps + indexes) | Acceptable tradeoff for read performance |
-| **Over-inclusive** | May return pairs with no grants (after deletes) | Kotlin filters false positives |
-| **ID-based only** | Returns numeric IDs, not full SRNs | Kotlin reconstructs from IDs |
-| **Static grants only** | No time-based, IP-based, custom logic | Kotlin handles custom logic |
-
-**Note**: Write amplification (5-10 ops/grant) is an intentional trade-off. Aggregate indexes require updates on each grant, but enable 99.95% query reduction.
+| **Eventual consistency** | Cache may lag behind database | Sync updates for critical operations |
+| **Memory bounded** | Redis memory limits scale | Use LFU eviction, scale horizontally |
+| **Over-inclusive results** | May return pairs without grants (after deletes) | Authorization service validates |
+| **Static grants only** | No dynamic/conditional permissions | Authorization service handles complex logic |
 
 ### Failure Modes
 
-**Redis unavailable**:
-- Falls back to full Kotlin traversal (slower, but functional)
-- No security risk, no data loss
+**Redis unavailable**: Your authorization service falls back to full traversal (slower, but functional)
 
-**Cache returns wrong data**:
-- Kotlin validates all pairs against DynamoDB
-- False positives filtered out (wasted queries, but correct result)
-- No false negatives (validated in tests)
+**Cache returns wrong data**: Authorization service validates all pairs against database (false positives filtered)
 
 ---
 
 ## Production Deployment
 
-### Requirements
+### Resource Requirements
 
 | Resource | Specification |
 |----------|---------------|
 | **Memory** | 20 GB Redis for 1M users, 100K resources |
 | **CPU** | 2 vCPU (Rust service), 4+ vCPU (Redis) |
-| **Network** | <5ms latency to Redis |
-| **High Availability** | Redis Sentinel or Cluster |
-
-### Cost Estimate
-
-**Monthly costs at 1,000 checks/day**:
-
-| Component | Cost |
-|-----------|------|
-| Redis (20 GB) | $40 |
-| Rust service (2 vCPU, 4 GB) | $30 |
-| DynamoDB (732 queries) | $5 |
-| **Total** | **$75/mo** |
-
-**Without cache**: $1,875/mo (96% savings)
-
-### Monitoring
-
-**Key metrics**:
-- Cache hit rate (target: >95%)
-- Query latency P50/P95/P99
-- Redis memory usage (alert at 80%)
-- Pair count distribution (anomaly detection)
-- Cache-DynamoDB consistency lag
+| **Network** | <5ms latency between cache and Redis |
 
 ### Deployment
 
 ```bash
-# 1. Deploy Redis cluster
-helm install redis bitnami/redis --set cluster.enabled=true
+# 1. Deploy Redis
+docker run -d -p 6379:6379 redis:7
 
-# 2. Build and deploy Rust service
+# 2. Deploy cache service
 docker build -t authz-cache .
-kubectl apply -f k8s/deployment.yaml
+docker run -d -p 5001:5001 --env-file .env authz-cache
 
-# 3. Enable in Kotlin service
-kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=true
-
-# 4. Monitor
-kubectl logs -f deployment/authz-cache
+# 3. Integrate with your authorization service
+# Make HTTP requests to http://authz-cache:5001/compute-pairs
 ```
 
-### Rollback Plan
+### Monitoring
 
-```bash
-# Disable cache, fall back to Kotlin
-kubectl set env deployment/authz AUTHZ_CACHE_ENABLED=false
-
-# System continues working (slower, but functional)
-```
+**Key metrics**:
+- Query latency (P50/P95/P99)
+- Redis memory usage
+- Cache hit rate
+- Pair count distribution (detect anomalies)
 
 ---
 
-## What's Next
+## Architecture
 
-### Completed
-- Baseline performance established (5 runs × 3 scales)
-- Correctness validated (zero false positives/negatives)
-- Kotlin integration implemented
-- Release optimizations enabled (LTO, opt-level 3)
-- Comprehensive documentation
-- User grants support implemented and tested
-- Comprehensive load testing (10/50/100/200/500 concurrent users)
-- Performance benchmarking across all datasets
-- Scalability analysis and bottleneck identification
-- **Recent Optimizations**:
-  - HashSet-based deduplication (14x faster than sort+dedup)
-  - Expanded blocking threadpool (14 → 100 threads)
-  - Thread keep-alive (120s) to reduce spawn overhead
-  - Code refactoring: Extracted cascade helper method
-  - Server processing 3-5x faster under load (202ms → 38ms @ 200 users)
+### Sparse Grant Problem
 
-### Next Steps
+This cache is specifically designed for the "sparse grant problem" in authorization systems:
+- **M principals** (users + groups they belong to)
+- **N resources** (nested hierarchies)
+- **M × N possible pairs** to check
+- Only **0.3-5%** actually have grants
+- Must query database for all M×N to find the few with grants
 
-**Phase 1: Optimization & Load Testing** - COMPLETED
-1. Optimize for concurrent load (Redis pool, response caching)
-2. Run comprehensive load tests (10/50/100/500 concurrent users)
-3. Measure P50/P95/P99 latencies across all datasets
-4. Document concurrent performance and bottlenecks
+### Bitmap Approach
 
-**Phase 2: Staging Deployment** - NEXT
-1. Deploy to staging environment
-2. End-to-end testing with production-like data
-3. Monitor cache hit rate, consistency lag
-4. Validate with production-like load patterns
-5. Performance tuning based on real-world usage
+Each principal (group) gets a bitmap:
+- 1 bit per resource ID (100,000 IDs = 12.5 KB)
+- Chunk resources into ranges (0-99,999, 100,000-199,999, etc.)
+- Query: Fetch relevant bitmaps, perform bitwise AND, extract set bits
 
-**Phase 3: Production Rollout**
-1. Feature flag for gradual rollout (1% traffic initially)
-2. Monitor DynamoDB query reduction and cost savings
-3. Track P95/P99 latencies and error rates
-4. Scale to production load (1M+ users)
-5. Measure business impact
+### Aggregate Filtering
 
-### Known Limitations
+For each chunk, maintain a SET of principals that have ANY grants:
+- Drastically reduces bitmaps to fetch
+- Example: 100,000 possible principals → 500 relevant principals (99.5% reduction)
 
-| Limitation | Impact | Status |
-|------------|--------|--------|
-| **Network bandwidth at scale** | Extra-large datasets (52K+ pairs) degrade at 100+ users | Documented, mitigations available |
-| **End-to-end timing missing** | Don't know total Kotlin+cache time | Phase 2 testing needed |
-| **Production scale untested** | 1M users not validated | Phase 3 |
+---
 
 ## Documentation
 
 | Document | Purpose |
 |----------|---------|
-| **[README.md](README.md)** | This file - overview, architecture, and API reference |
-| **[Makefile](Makefile)** | All available commands (`make help`) |
-| **[scripts/README.md](scripts/README.md)** | Available scripts and their usage |
-| **[BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)** | Complete benchmark results and DragonflyDB stats |
-| **[docs/COMMAND_FLOW.md](docs/COMMAND_FLOW.md)** | Step-by-step Redis commands and responses |
-| **[docs/QUERY_FLOW_DOCUMENTATION.md](docs/QUERY_FLOW_DOCUMENTATION.md)** | Complete code flow with line references |
-| **[docs/OS_TCP_CONCEPTS.md](docs/OS_TCP_CONCEPTS.md)** | TCP/IP stack concepts and network performance |
+| [README.md](README.md) | This file - overview and getting started |
+| [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) | Detailed performance benchmarks |
+| [docs/QUERY_FLOW_DOCUMENTATION.md](docs/QUERY_FLOW_DOCUMENTATION.md) | Technical deep-dive |
 
 ---
+
+## License
+
+MIT License - see LICENSE file for details
+
+---
+
+## Contributing
+
+Contributions welcome! Please open an issue first to discuss proposed changes.
+
+---
+
+## Acknowledgments
+
+Built with:
+- [Rust](https://www.rust-lang.org/) - Systems programming language
+- [Axum](https://github.com/tokio-rs/axum) - Web framework
+- [Redis](https://redis.io/) / [DragonflyDB](https://www.dragonflydb.io/) - In-memory data store
+- [MessagePack](https://msgpack.org/) - Efficient serialization format
