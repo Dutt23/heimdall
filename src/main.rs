@@ -5,25 +5,34 @@ use authz_cache::{
 };
 use axum::{routing::{get, post}, Router};
 use deadpool_redis::{Config as RedisConfig, Runtime};
-use std::sync::Arc;
+use std::{env, sync::Arc};
 use tower_http::trace::TraceLayer;
 use tracing::info;
-
+use tracing_subscriber::{self, EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // tracing_subscriber::fmt()
+    //     .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+    //     .init();
+
+    // Load .env file
+    dotenvy::dotenv().ok();
+
+    // Read worker threads from env or default to # CPUs
+    let worker_threads = env::var("TOKIO_WORKER_THREADS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(14));
 
     // Build custom Tokio runtime with larger blocking threadpool
     // Default: max_blocking_threads = 512, but we increase for better concurrency
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(14)  // Async workers (default to # CPUs)
+        .worker_threads(worker_threads)  // Async workers (from env or # CPUs)
         .max_blocking_threads(100)  // CPU-bound threadpool for serialization/bitmap ops
         .thread_keep_alive(std::time::Duration::from_secs(120))  // Keep threads alive during load
         .enable_all()
         .build()?;
 
-    info!("Starting authz-cache with chunked bitmaps (blocking threads: 100)");
+    info!("Starting authz-cache with chunked bitmaps (worker threads: {}, blocking threads: 100)", worker_threads);
 
     runtime.block_on(async_main())?;
     Ok(())
@@ -32,6 +41,10 @@ fn main() -> anyhow::Result<()> {
 async fn async_main() -> anyhow::Result<()> {
 
     let config = Config::from_env()?;
+    tracing_subscriber::registry()
+        .with(EnvFilter::from_default_env()) // Default to INFO level
+        .with(tracing_subscriber::fmt::layer())
+        .try_init()?;
     let redis_config = RedisConfig::from_url(&config.redis.url);
     let pool = redis_config.create_pool(Some(Runtime::Tokio1))?;
 
