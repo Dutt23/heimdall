@@ -1,4 +1,4 @@
-use authz_cache::{
+use heimdall::{
     api::{health_check, cache_stats, add_bitmap_relationship, add_bitmap_batch, compute_pairs, AppState},
     cache::{BitmapStore, ComputeEngine},
     config::Config,
@@ -32,7 +32,7 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()?;
 
-    info!("Starting authz-cache with chunked bitmaps (worker threads: {}, blocking threads: 100)", worker_threads);
+    info!("Starting heimdall - the all-seeing authorization guardian (worker threads: {}, blocking threads: 100)", worker_threads);
 
     runtime.block_on(async_main())?;
     Ok(())

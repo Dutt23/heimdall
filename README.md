@@ -1,12 +1,14 @@
-# authz-cache: Authorization Fanout Optimization
+# heimdall: Authorization Fanout Optimization
 
 High-performance Redis-based pre-filtering cache for authorization systems using bitmaps and aggregate filters.
+
+**Named after Heimdall**, the all-seeing Norse guardian of the Bifrost bridge who could detect threats from miles away - just like this cache identifies relevant permission grants from massive search spaces.
 
 ---
 
 ## Executive Summary
 
-authz-cache solves the **sparse grant fanout problem** - when checking if principals (users/groups) can access resources (documents/folders), most permission checks return empty, but you still need to query for all combinations.
+heimdall solves the **sparse grant fanout problem** - when checking if principals (users/groups) can access resources (documents/folders), most permission checks return empty, but you still need to query for all combinations.
 
 **Performance**:
 - Small (542 pairs, 15KB): **1,404 req/s @ 500 concurrent users**
@@ -69,7 +71,7 @@ Wasted queries: 95-99.7%
 
 ### Pre-Filter with Bitmap Cache
 
-authz-cache acts as a **pre-filter** that tells your authorization service which pairs to check:
+heimdall acts as a **pre-filter** that tells your authorization service which pairs to check:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -91,7 +93,7 @@ Result: 250K queries → 500-13K queries (18-500x reduction)
 
 | System | Question | Returns | Source of Truth |
 |--------|----------|---------|-----------------|
-| **authz-cache** | "Which pairs exist?" | `[(principal_1, resource_100), ...]` | No |
+| **heimdall** | "Which pairs exist?" | `[(principal_1, resource_100), ...]` | No |
 | **Your Auth Service** | "What permissions?" | `{"role": "editor", "granted_by": ...}` | Yes |
 
 The cache identifies *existence* of grants; your service queries the database for actual permission details.
@@ -254,8 +256,8 @@ Health check endpoint.
 
 ```bash
 # Clone repo
-git clone https://github.com/dutt23/authz-cache.git
-cd authz-cache
+git clone https://github.com/dutt23/heimdall.git
+cd heimdall
 
 # Build release binary
 cargo build --release
@@ -361,11 +363,11 @@ TOKIO_WORKER_THREADS=28         # 2x CPU cores for I/O workload
 docker run -d -p 6379:6379 redis:7
 
 # 2. Deploy cache service
-docker build -t authz-cache .
-docker run -d -p 5001:5001 --env-file .env authz-cache
+docker build -t heimdall .
+docker run -d -p 5001:5001 --env-file .env heimdall
 
 # 3. Integrate with your authorization service
-# Make HTTP requests to http://authz-cache:5001/compute-pairs
+# Make HTTP requests to http://heimdall:5001/compute-pairs
 ```
 
 ### Monitoring

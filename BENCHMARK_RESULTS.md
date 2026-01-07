@@ -1,4 +1,4 @@
-# authz-cache Benchmark Results
+# heimdall Benchmark Results
 
 **Test Date**: December 31, 2024
 **Environment**: M1/M2 Mac (14 cores), 8GB RAM, DragonflyDB, localhost

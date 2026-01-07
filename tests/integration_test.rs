@@ -1,4 +1,4 @@
-// Integration tests for authz-cache
+// Integration tests for heimdall
 // TODO: Add comprehensive tests
 
 #[cfg(test)]

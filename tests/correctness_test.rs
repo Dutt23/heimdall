@@ -1,7 +1,7 @@
-/// Correctness tests for authz-cache
+/// Correctness tests for heimdall
 /// Verifies that compute_pairs returns correct results for various scenarios
 
-use authz_cache::cache::{BitmapStore, ComputeEngine};
+use heimdall::cache::{BitmapStore, ComputeEngine};
 use deadpool_redis::{Config, Runtime};
 use std::sync::atomic::{AtomicU32, Ordering};
 

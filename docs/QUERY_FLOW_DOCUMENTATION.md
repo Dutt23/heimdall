@@ -1,10 +1,10 @@
-# Authorization Query Flow: User Accessing Grid
+# Authorization Query Flow: User Accessing Container
 
 Complete technical documentation with code references for the most complex query pattern.
 
-**Query**: `user:u_742` accessing `grid:r_9001`
+**Query**: `user:u_742` accessing `root_container:r_9001`
 
-**Goal**: Find all (group, scope) pairs where the user's groups have grants on the grid's collections, workspaces, and portfolios.
+**Goal**: Find all (group, scope) pairs where the user's groups have grants on the root_container's resources, containers, and parent_containers.
 
 ---
 
@@ -12,10 +12,10 @@ Complete technical documentation with code references for the most complex query
 
 ```
 1. Get user's groups (SET lookup)
-2. Get grid's collections (Bitmap chunks)
-3. For each group × collection: Check grants (Bitmap AND + Aggregate Filter)
-4. Cascade to workspaces: collection → workspace → check grants
-5. Cascade to portfolios: workspace → portfolio → check grants
+2. Get root_container's resources (Bitmap chunks)
+3. For each group × resource: Check grants (Bitmap AND + Aggregate Filter)
+4. Cascade to containers: resource → container → check grants
+5. Cascade to parent_containers: container → parent_container → check grants
 6. Return validated pairs
 ```
 
@@ -35,7 +35,7 @@ pub async fn compute_pairs(&self, tenant: &str, subject_srn: &str, resource_srn:
 
 1.1. **Parse SRNs** (lines 55-56)
    - Extract type and ID from `subject_srn` ("user:u_742" → type="user", id=742)
-   - Extract type and ID from `resource_srn` ("grid:r_9001" → type="grid", id=9001)
+   - Extract type and ID from `resource_srn` ("root_container:r_9001" → type="root_container", id=9001)
 
 1.2. **Get User's Groups** (lines 67-75)
    - If subject is a user, call `get_user_groups(tenant, 742)`
@@ -54,62 +54,62 @@ pub async fn compute_pairs(&self, tenant: &str, subject_srn: &str, resource_srn:
 ### Step 2: Expand Resource to Scopes
 **Lines**: `86-99`
 
-Calls `expand_grid_resource(tenant, 9001, group_ids)`
+Calls `expand_root_container_resource(tenant, 9001, group_ids)`
 
 ---
 
-## `expand_grid_resource()`: The Core Algorithm
+## `expand_root_container_resource()`: The Core Algorithm
 **File**: `src/cache/compute_engine.rs:154-356`
 
 This is where the magic happens - bitmap intersections with aggregate filters.
 
-### 2.1: Find Grid's Workspaces (Direct Scopes)
+### 2.1: Find Container's Workspaces (Direct Scopes)
 **Lines**: `167-176`
 
-**Purpose**: Get workspaces that contain this grid (for direct grants)
+**Purpose**: Get containers that contain this root_container (for direct grants)
 
-**Call**: `find_matched_resources(tenant, "grid", 9001, "workspace", group_ids)`
+**Call**: `find_matched_resources(tenant, "root_container", 9001, "container", group_ids)`
 - This delegates to `find_matched_resources_set_containment()` (lines 466-481)
 - Which calls `find_matched_resources_set_containment_batch()` (lines 405-462)
 
 **Algorithm** (lines 420-461):
-1. **Get all workspaces** (1 RTT - pipelined)
+1. **Get all containers** (1 RTT - pipelined)
    ```
-   Pipeline: SMEMBERS set:grid2workspace:123:9001
+   Pipeline: SMEMBERS set:root_container2container:123:9001
    Returns: [ws_1, ws_2, ws_3]
    ```
 
-2. **Check which groups have grants on these workspaces** (1 RTT - pipelined)
+2. **Check which groups have grants on these containers** (1 RTT - pipelined)
    ```
-   For each (workspace, group) combination:
-     chunk, offset = chunk_and_offset(workspace_id)
-     Pipeline: GETBIT bm:group2workspace:123:{group_id}:c{chunk} {offset}
+   For each (container, group) combination:
+     chunk, offset = chunk_and_offset(container_id)
+     Pipeline: GETBIT bm:group2container:123:{group_id}:c{chunk} {offset}
    Returns: [true, false, true, ...]
    ```
 
-3. **Build pairs**: `[(group_id, workspace_id)]` for matches
+3. **Build pairs**: `[(group_id, container_id)]` for matches
 
-**Data Structure**: **SET** (grid2workspace mapping is low cardinality)
+**Data Structure**: **SET** (root_container2container mapping is low cardinality)
 
-**Result**: Direct workspaces stored for later direct grant checks
+**Result**: Direct containers stored for later direct grant checks
 
 ---
 
 ### 2.2: Find Workspace's Portfolios (Direct Scopes)
 **Lines**: `179-187`
 
-**Purpose**: Get portfolios that contain the workspaces (for direct grants)
+**Purpose**: Get parent_containers that contain the containers (for direct grants)
 
-**Same algorithm** as 2.1, but for workspace → portfolio mapping
+**Same algorithm** as 2.1, but for container → parent_container mapping
 
 ---
 
-### 2.3: Find Grid's Collections (Transitive - VALIDATED!)
+### 2.3: Find Container's Collections (Transitive - VALIDATED!)
 **Lines**: `190-196`
 
-**Purpose**: Get all (group, collection) pairs where grants exist
+**Purpose**: Get all (group, resource) pairs where grants exist
 
-**Call**: `find_matched_resources(tenant, "grid", 9001, "collection", group_ids)`
+**Call**: `find_matched_resources(tenant, "root_container", 9001, "resource", group_ids)`
 
 This is the **MOST COMPLEX** operation. Let's dive deep.
 
@@ -141,14 +141,14 @@ This is called via the RedisWrapper with Moka cache.
 **compute_engine.rs lines 535-540**
 
 ```rust
-let resource_idx = BitmapKeys::index("grid", "collection", tenant, 9001);
+let resource_idx = BitmapKeys::index("root_container", "resource", tenant, 9001);
 let resource_chunks: Vec<u32> = conn.smembers(&resource_idx).await?;
 ```
 
-**Redis**: `SMEMBERS idx:grid2collection:123:9001`
+**Redis**: `SMEMBERS idx:root_container2resource:123:9001`
 **Returns**: `[chunk_1]` (IDs 100000-199999 are in chunk 1)
 
-**Key Insight**: We now know which chunks contain the grid's collections
+**Key Insight**: We now know which chunks contain the root_container's resources
 
 ---
 
@@ -157,14 +157,14 @@ let resource_chunks: Vec<u32> = conn.smembers(&resource_idx).await?;
 
 ```rust
 for chunk in &resource_chunks {
-    let agg_key = BitmapKeys::aggregate_index("group", "collection", tenant, *chunk);
+    let agg_key = BitmapKeys::aggregate_index("group", "resource", tenant, *chunk);
     pipeline.smembers(&agg_key);
 }
 ```
 
 **Redis Pipeline** (1 RTT):
 ```
-SMEMBERS idx:agg:group2collection:123:c1
+SMEMBERS idx:agg:group2resource:123:c1
 ```
 
 **Returns**: `[5, 8, 10, 15, 20, ..., 500]` (groups that have ANY grants in chunk 1)
@@ -200,21 +200,21 @@ let relevant_groups: Vec<u32> = agg_groups
 // Build pipeline for all bitmaps we need
 let mut pipeline = redis::pipe();
 
-// Grid's collections bitmap
-pipeline.get(BitmapKeys::bitmap("grid", "collection", tenant, grid_id, chunk));
+// Container's resources bitmap
+pipeline.get(BitmapKeys::bitmap("root_container", "resource", tenant, root_container_id, chunk));
 
 // Each relevant group's bitmap
 for group_id in &relevant_groups {
-    pipeline.get(BitmapKeys::bitmap("group", "collection", tenant, *group_id, chunk));
+    pipeline.get(BitmapKeys::bitmap("group", "resource", tenant, *group_id, chunk));
 }
 ```
 
 **Redis Pipeline** (1 RTT):
 ```
-GET bm:grid2collection:123:9001:c1        // Grid's collections
-GET bm:group2collection:123:5:c1          // Group 5's grants
-GET bm:group2collection:123:8:c1          // Group 8's grants
-GET bm:group2collection:123:10:c1         // Group 10's grants
+GET bm:root_container2resource:123:9001:c1        // Container's resources
+GET bm:group2resource:123:5:c1          // Group 5's grants
+GET bm:group2resource:123:8:c1          // Group 8's grants
+GET bm:group2resource:123:10:c1         // Group 10's grants
 ```
 
 **Data Transfer**: 4 × 12,500 bytes = 50 KB
@@ -232,8 +232,8 @@ tokio::task::spawn_blocking(move || {
     use rayon::prelude::*;
 
     operations.par_iter().flat_map(|(group_id, group_bitmap)| {
-        // Bitwise AND: grid_bitmap & group_bitmap
-        let result_bitmap = bitwise_and(grid_bitmap, group_bitmap);
+        // Bitwise AND: root_container_bitmap & group_bitmap
+        let result_bitmap = bitwise_and(root_container_bitmap, group_bitmap);
 
         // Extract set bits (IDs where both bits are 1)
         let resource_ids = extract_set_bits(result_bitmap, chunk);
@@ -245,9 +245,9 @@ tokio::task::spawn_blocking(move || {
 ```
 
 **Algorithm**:
-1. **Thread 1**: `grid_bitmap AND group_5_bitmap` → extract IDs → `[(5, 100000), (5, 100002), ...]`
-2. **Thread 2**: `grid_bitmap AND group_8_bitmap` → extract IDs → `[(8, 100001), (8, 100003), ...]`
-3. **Thread 3**: `grid_bitmap AND group_10_bitmap` → extract IDs → `[(10, 100000), (10, 100004), ...]`
+1. **Thread 1**: `root_container_bitmap AND group_5_bitmap` → extract IDs → `[(5, 100000), (5, 100002), ...]`
+2. **Thread 2**: `root_container_bitmap AND group_8_bitmap` → extract IDs → `[(8, 100001), (8, 100003), ...]`
+3. **Thread 3**: `root_container_bitmap AND group_10_bitmap` → extract IDs → `[(10, 100000), (10, 100004), ...]`
 
 **Parallelization**: Uses Rayon to utilize all CPU cores (14 on M1/M2)
 
@@ -283,59 +283,59 @@ if let Some(cached) = self.bitmap_cache.get(&cache_key).await {
 ### 2.4: Cascade to Workspaces (Fetch-to-Rust Optimized!)
 **compute_engine.rs lines 198-277**
 
-**Input**: List of collection IDs **with grants** from Step 2.3: `[100000, 100001, ...]`
+**Input**: List of resource IDs **with grants** from Step 2.3: `[100000, 100001, ...]`
 
-**KEY OPTIMIZATION**: We only check workspaces that contain collections where grants were found! Not all possible workspaces.
+**KEY OPTIMIZATION**: We only check containers that contain resources where grants were found! Not all possible containers.
 
 **Algorithm**:
-1. **Extract unique collections with grants** (lines 200-206)
+1. **Extract unique resources with grants** (lines 200-206)
    ```rust
-   let collection_ids = collection_pairs.iter().map(|(_, coll_id)| *coll_id);
-   let unique_collections = deduplicate(collection_ids);
-   // Only collections WHERE GRANTS EXIST!
+   let resource_ids = resource_pairs.iter().map(|(_, coll_id)| *coll_id);
+   let unique_resources = deduplicate(resource_ids);
+   // Only resources WHERE GRANTS EXIST!
    ```
 
-2. **Get workspace mappings for those collections** (lines 209-220 - 1 RTT pipelined)
+2. **Get container mappings for those resources** (lines 209-220 - 1 RTT pipelined)
    ```
-   For each collection WITH grants:
-     Pipeline: SMEMBERS set:collection2workspace:123:{coll_id}
+   For each resource WITH grants:
+     Pipeline: SMEMBERS set:resource2container:123:{coll_id}
    Returns: [[ws_1], [ws_1], [ws_2], ...]
    ```
-   **Data Structure**: **SET** (collection2workspace is low cardinality)
-   **Optimization**: Only queries workspaces for collections that have grants
+   **Data Structure**: **SET** (resource2container is low cardinality)
+   **Optimization**: Only queries containers for resources that have grants
 
-2. **Get unique workspaces** (lines 234-240)
-   - Deduplicate workspace IDs
+2. **Get unique containers** (lines 234-240)
+   - Deduplicate container IDs
    - Calculate which chunks they're in
 
-3. **Fetch workspace grant bitmaps** (lines 242-263 - 1 RTT pipelined)
+3. **Fetch container grant bitmaps** (lines 242-263 - 1 RTT pipelined)
    ```
    For each (group, chunk) combination:
-     Pipeline: GET bm:group2workspace:123:{group_id}:c{chunk}
+     Pipeline: GET bm:group2container:123:{group_id}:c{chunk}
    ```
 
 4. **Check grants in-memory** (lines 265-275 - 0 RTT!)
    ```rust
-   for ws_id in &all_workspace_ids {
+   for ws_id in &all_container_ids {
        let (chunk, offset) = chunk_and_offset(ws_id);
        for group_id in group_ids {
            if check_bit(bitmap, offset) {
-               validated_pairs.push((group_id, ws_id, "workspace"));
+               validated_pairs.push((group_id, ws_id, "container"));
            }
        }
    }
    ```
 
-**Timing**: ~11ms for workspace cascade
+**Timing**: ~11ms for container cascade
 
 ---
 
 ### 2.5: Cascade to Portfolios (Fetch-to-Rust Optimized!)
 **compute_engine.rs lines 279-349**
 
-**Same algorithm** as workspace cascade, but for workspace → portfolio
+**Same algorithm** as container cascade, but for container → parent_container
 
-**Timing**: ~1.7ms for portfolio cascade
+**Timing**: ~1.7ms for parent_container cascade
 
 ---
 
@@ -349,7 +349,7 @@ For each (principal, scope) in direct scopes:
 - Check if grant exists: `check_grant_exists(tenant, principal, scope)`
 - If yes, add to pairs with `is_transitive = false`
 
-**Direct scopes**: Grid's workspaces and portfolios (small number, ~5-10)
+**Direct scopes**: Container's containers and parent_containers (small number, ~5-10)
 
 ---
 
@@ -387,24 +387,24 @@ pairs.dedup_by(|a, b| {
 });
 ```
 
-**Why**: Cascading creates duplicates (e.g., collection grants + workspace grants on same workspace)
+**Why**: Cascading creates duplicates (e.g., resource grants + container grants on same container)
 
 ---
 
 ## Complete Query Timing Breakdown
 
-For **user:u_742** accessing **grid:r_9001** (52,600 pairs):
+For **user:u_742** accessing **root_container:r_9001** (52,600 pairs):
 
 | Phase | Operation | RTTs | Time | Details |
 |-------|-----------|------|------|---------|
 | 1.1 | Get user groups | 1 | 0.5ms | `SMEMBERS set:user2group:123:742` → 50 groups |
-| 2.1 | Get grid workspaces | 2 | 5ms | SET lookup + GETBIT checks (pipelined) |
-| 2.2 | Get workspace portfolios | 2 | 3ms | SET lookup + GETBIT checks (pipelined) |
-| 2.3.1 | Get grid chunks | 1 | 0.5ms | `SMEMBERS idx:grid2collection:123:9001` → [chunk_1] |
-| 2.3.2 | Load aggregate filter | 1 | 1ms | `SMEMBERS idx:agg:group2collection:123:c1` → 500 groups |
+| 2.1 | Get root_container containers | 2 | 5ms | SET lookup + GETBIT checks (pipelined) |
+| 2.2 | Get container parent_containers | 2 | 3ms | SET lookup + GETBIT checks (pipelined) |
+| 2.3.1 | Get root_container chunks | 1 | 0.5ms | `SMEMBERS idx:root_container2resource:123:9001` → [chunk_1] |
+| 2.3.2 | Load aggregate filter | 1 | 1ms | `SMEMBERS idx:agg:group2resource:123:c1` → 500 groups |
 | 2.3.3 | Filter to user groups | 0 | <0.1ms | Local: 50 ∩ 500 → 3 relevant groups |
 | 2.3.4 | Fetch bitmaps | 1 | 30ms | Pipeline: GET 4 bitmaps (50 KB) |
-| 2.3.5 | Bitmap AND operations | 0 | 10ms | Parallel CPU: 3 ANDs → 50,000 collection pairs |
+| 2.3.5 | Bitmap AND operations | 0 | 10ms | Parallel CPU: 3 ANDs → 50,000 resource pairs |
 | 2.4 | Workspace cascade | 2 | 11ms | Fetch mappings + check bitmaps (fetch-to-rust) |
 | 2.5 | Portfolio cascade | 2 | 1.7ms | Fetch mappings + check bitmaps (fetch-to-rust) |
 | 3 | Build & dedupe pairs | 0 | 2ms | Sort + deduplicate 52,600 pairs |
@@ -420,23 +420,23 @@ For **user:u_742** accessing **grid:r_9001** (52,600 pairs):
 ### SETs (Low Cardinality)
 ```
 set:user2group:123:742               → [1, 2, 3, ..., 50]
-set:grid2workspace:123:9001          → [ws_1, ws_2]
-set:collection2workspace:123:100000  → [ws_1]
-set:workspace2portfolio:123:ws_1     → [pf_1]
+set:root_container2container:123:9001          → [ws_1, ws_2]
+set:resource2container:123:100000  → [ws_1]
+set:container2parent_container:123:ws_1     → [pf_1]
 ```
 
 ### Bitmap Chunk Indexes
 ```
-idx:grid2collection:123:9001         → [chunk_1]
-idx:agg:group2collection:123:c1      → [5, 8, 10, ..., 500]
+idx:root_container2resource:123:9001         → [chunk_1]
+idx:agg:group2resource:123:c1      → [5, 8, 10, ..., 500]
 ```
 
 ### Bitmaps (12,500 bytes each)
 ```
-bm:grid2collection:123:9001:c1       → [01010111...] (grid's collections)
-bm:group2collection:123:5:c1         → [10100010...] (group 5's grants)
-bm:group2workspace:123:5:c0          → [00100000...] (group 5's workspace grants)
-bm:group2portfolio:123:5:c0          → [01000000...] (group 5's portfolio grants)
+bm:root_container2resource:123:9001:c1       → [01010111...] (root_container's resources)
+bm:group2resource:123:5:c1         → [10100010...] (group 5's grants)
+bm:group2container:123:5:c0          → [00100000...] (group 5's container grants)
+bm:group2parent_container:123:5:c0          → [01000000...] (group 5's parent_container grants)
 ```
 
 ---
@@ -476,7 +476,7 @@ bm:group2portfolio:123:5:c0          → [01000000...] (group 5's portfolio gran
 ### Correctness Guarantees
 
 1. **Bitmap AND IS Validation**
-   - If bit is set in both grid bitmap AND group bitmap → grant exists
+   - If bit is set in both root_container bitmap AND group bitmap → grant exists
    - No need to re-check these pairs
 
 2. **Aggregate Filter is Over-Inclusive (Safe)**
@@ -485,9 +485,9 @@ bm:group2portfolio:123:5:c0          → [01000000...] (group 5's portfolio gran
    - Result: No false negatives, zero performance impact
 
 3. **Cascading Preserves Correctness**
-   - Collection → workspace mapping is exact (SET)
+   - Collection → container mapping is exact (SET)
    - Workspace grant check is exact (bitmap)
-   - Result: Only valid workspace grants returned
+   - Result: Only valid container grants returned
 
 4. **100% Verified in Tests**
    - JSON vs MessagePack: Identical results (52,600 pairs match exactly)
@@ -498,8 +498,8 @@ bm:group2portfolio:123:5:c0          → [01000000...] (group 5's portfolio gran
 
 ## Summary
 
-**Query**: User 742 accessing Grid 9001
-**Result**: 52,600 validated pairs (50,000 collections + 2,500 workspaces + 100 portfolios)
+**Query**: User 742 accessing Container 9001
+**Result**: 52,600 validated pairs (50,000 resources + 2,500 containers + 100 parent_containers)
 **Time**: ~65ms single request, ~1ms median with cache under 100 concurrent users
 **RTTs**: 12 Redis round trips
 **Data Transfer**: ~50 KB bitmaps + small SETs

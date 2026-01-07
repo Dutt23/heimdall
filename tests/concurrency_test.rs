@@ -1,7 +1,7 @@
-/// Concurrency tests for authz-cache
+/// Concurrency tests for heimdall
 /// Verifies that concurrent requests are properly deduplicated
 
-use authz_cache::cache::{BitmapStore, ComputeEngine};
+use heimdall::cache::{BitmapStore, ComputeEngine};
 use deadpool_redis::{Config, Runtime};
 use std::sync::Arc;
 use std::time::Instant;

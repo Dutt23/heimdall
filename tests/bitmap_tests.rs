@@ -1,4 +1,4 @@
-use authz_cache::cache::BitmapStore;
+use heimdall::cache::BitmapStore;
 
 #[test]
 fn test_extract_type_and_id() {
@@ -22,7 +22,7 @@ fn test_extract_type_and_id() {
 
 #[test]
 fn test_chunk_calculation() {
-    use authz_cache::cache::keys::BitmapKeys;
+    use heimdall::cache::keys::BitmapKeys;
 
     // Collection 100420 → chunk 1, offset 420
     let (chunk, offset) = BitmapKeys::chunk_and_offset(100420);
@@ -41,7 +41,7 @@ fn test_chunk_calculation() {
 
 #[test]
 fn test_key_patterns() {
-    use authz_cache::cache::keys::BitmapKeys;
+    use heimdall::cache::keys::BitmapKeys;
 
     // Test bitmap key
     let key = BitmapKeys::bitmap("group", "collection", "123", 10, 1);
