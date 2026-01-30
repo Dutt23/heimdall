@@ -1,0 +1,97 @@
+# Heimdall Schema Configuration
+# This file defines entity types and relationships for the authorization cache
+
+version: "1.0"
+chunk_size: 100000
+
+# Entity Types
+entity_types:
+  # Principals (subjects that can have permissions)
+  - name: "user"
+    category: "principal"
+    uses_aggregates: true
+
+  - name: "group"
+    category: "principal"
+    uses_aggregates: false
+
+  # Resources (objects that can be accessed)
+  - name: "grid"
+    category: "resource"
+    aliases: ["dashboard"]  # "dashboard" is treated as "grid"
+
+  - name: "collection"
+    category: "resource"
+
+  - name: "workspace"
+    category: "resource"
+
+  - name: "portfolio"
+    category: "resource"
+
+# Relationships (how entities relate to each other)
+# Supports all relationship types: Principal→Principal, Principal→Resource, Resource→Resource
+
+relationships:
+  # Principal → Principal: User membership in groups
+  - name: "membership"
+    subject_types: ["user"]
+    resource_types: ["group"]  # Note: "group" is a principal, but listed as resource_types per schema format
+    storage_strategy: "set"
+    bidirectional: false
+    uses_aggregates: false
+
+  # Principal → Resource: Permission grants
+  - name: "grants"
+    subject_types: ["user", "group"]
+    resource_types: ["grid", "collection", "workspace", "portfolio"]
+    storage_strategy: "bitmap"
+    bidirectional: true
+    uses_aggregates: true
+
+  # Resource → Resource: Grid containment in collections
+  - name: "grid_containment"
+    subject_types: ["grid"]  # Note: "grid" is a resource, but listed as subject_types per schema format
+    resource_types: ["collection"]
+    storage_strategy: "bitmap"
+    bidirectional: true
+    uses_aggregates: false
+
+  # Resource → Resource: Collection containment in workspaces
+  - name: "collection_containment"
+    subject_types: ["collection"]
+    resource_types: ["workspace"]
+    storage_strategy: "set"
+    bidirectional: true
+    uses_aggregates: false
+
+  # Resource → Resource: Workspace containment in portfolios
+  - name: "workspace_containment"
+    subject_types: ["workspace"]
+    resource_types: ["portfolio"]
+    storage_strategy: "set"
+    bidirectional: true
+    uses_aggregates: false
+
+# Principal Expansion Rules
+principal_expansion:
+  - from: "user"
+    to: "group"
+    via_relationship: "membership"
+
+# Resource Hierarchy
+resource_hierarchy:
+  - child: "grid"
+    parents:
+      - type: "collection"
+        via_relationship: "grid_containment"
+
+  - child: "collection"
+    parents:
+      - type: "workspace"
+        via_relationship: "collection_containment"
+
+  - child: "workspace"
+    parents:
+      - type: "portfolio"
+        via_relationship: "workspace_containment"

@@ -23,3 +23,6 @@ Thumbs.db
 
 # Docker
 docker-compose.override.yml
+
+# Generated schema code
+target/*/build/*/out/schema_types.rs
