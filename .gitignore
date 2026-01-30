@@ -7,6 +7,10 @@ Cargo.lock
 .env
 .env.local
 
+# Schema (application-specific, not tracked)
+# Users should copy schema.example.yaml → schema.yaml
+schema.yaml
+
 # IDE
 .idea/
 .vscode/

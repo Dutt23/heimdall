@@ -21,13 +21,13 @@ pub struct RedisWrapper {
 }
 
 impl RedisWrapper {
-    pub fn new(pool: Pool, cache_ttl_secs: u64) -> Self {
+    pub fn new(pool: Pool, cache_ttl_millis: u64) -> Self {
         let cache = Cache::builder()
             .max_capacity(10_000)  // Limit to 10K entries
-            .time_to_live(Duration::from_secs(cache_ttl_secs))
+            .time_to_live(Duration::from_millis(cache_ttl_millis))
             .build();
 
-        info!("RedisWrapper initialized with Moka cache (TTL={}s, max=10K entries)", cache_ttl_secs);
+        info!("RedisWrapper initialized with Moka cache (TTL={}ms, max=10K entries)", cache_ttl_millis);
 
         Self { pool, cache }
     }
@@ -143,7 +143,7 @@ mod tests {
     async fn setup_test_wrapper() -> RedisWrapper {
         let cfg = Config::from_url("redis://localhost:6379");
         let pool = cfg.create_pool(Some(deadpool_redis::Runtime::Tokio1)).unwrap();
-        RedisWrapper::new(pool, 5)  // 5 second TTL
+        RedisWrapper::new(pool, 5000)  // 5000ms (5 second) TTL for tests
     }
 
     #[tokio::test]
@@ -204,8 +204,8 @@ mod tests {
         let result2 = wrapper.get_bitmap(test_key).await.unwrap();
         assert_eq!(&*result2, &test_data[..]);
 
-        // Wait for TTL to expire
-        tokio::time::sleep(Duration::from_secs(6)).await;
+        // Wait for TTL to expire (5000ms + 1000ms buffer)
+        tokio::time::sleep(Duration::from_millis(6000)).await;
 
         // Third fetch (cache expired, should fetch again)
         let result3 = wrapper.get_bitmap(test_key).await.unwrap();

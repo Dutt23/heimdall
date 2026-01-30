@@ -7,14 +7,14 @@ Usage:
     pip install locust msgpack
 
     # Run load test (Web UI)
-    locust -f locustfile.py --host=http://localhost:5001
+    locust -f locustfile.py --host=http://localhost:5002
 
     # Run headless (command line)
-    locust -f locustfile.py --host=http://localhost:5001 \
+    locust -f locustfile.py --host=http://localhost:5002 \
            --users 10 --spawn-rate 2 --run-time 1m --headless
 
     # Run with specific test
-    locust -f locustfile.py --host=http://localhost:5001 \
+    locust -f locustfile.py --host=http://localhost:5002 \
            SmallScaleTest --users 10 --spawn-rate 2
 """
 

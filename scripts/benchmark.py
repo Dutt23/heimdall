@@ -11,7 +11,7 @@ import random
 import msgpack
 from collections import Counter
 
-BASE_URL = "http://localhost:5001"
+BASE_URL = "http://localhost:5002"
 TENANT = "123"
 
 def parse_response(response):

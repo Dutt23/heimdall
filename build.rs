@@ -8,9 +8,33 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Local struct for build-time reachability computation
+#[derive(Debug, Clone, Copy)]
+struct ReachabilityPaths {
+    direct_grant: bool,
+    via_expansion: bool,
+    via_hierarchy: bool,
+    via_both: bool,
+}
+
 fn main() {
     // Get the schema file path (default or from env)
     let schema_path = get_schema_path();
+
+    // VALIDATION: Check if schema file exists
+    if !schema_path.exists() {
+        eprintln!("\n❌ ERROR: Schema file not found!");
+        eprintln!("   Expected: {}", schema_path.display());
+        eprintln!("\n📋 To fix this:");
+        eprintln!("   1. Copy the example schema:");
+        eprintln!("      cp schema.example.yaml schema.yaml");
+        eprintln!("\n   2. Customize for your application:");
+        eprintln!("      vim schema.yaml");
+        eprintln!("\n   3. Rebuild:");
+        eprintln!("      cargo build");
+        eprintln!("\n   See SCHEMA.md for detailed documentation.\n");
+        std::process::exit(1);
+    }
 
     println!("cargo:rerun-if-changed={}", schema_path.display());
 
@@ -260,7 +284,19 @@ fn generate_code(schema: &Schema) -> String {
     code.push_str("\n\n");
     code.push_str(&generate_relationship_enum(schema));
     code.push_str("\n\n");
+
+    // Generate hierarchy methods
+    code.push_str(&generate_principal_expansion(schema));
+    code.push_str("\n\n");
+    code.push_str(&generate_resource_hierarchy(schema));
+    code.push_str("\n\n");
+
+    // Generate lookup tables
     code.push_str(&generate_relationship_lookup(schema));
+    code.push_str("\n\n");
+
+    // Generate reachability table
+    code.push_str(&generate_reachability_table(schema));
 
     code
 }
@@ -695,6 +731,266 @@ fn generate_lookup_table_resource_to_resource(
     code.push_str("}\n\n");
 
     code
+}
+
+fn generate_principal_expansion(schema: &Schema) -> String {
+    let mut code = String::new();
+
+    // Get principals
+    let principals: Vec<_> = schema.entity_types.iter()
+        .filter(|e| e.category == EntityCategory::Principal)
+        .collect();
+
+    if principals.is_empty() {
+        return String::new();
+    }
+
+    // Build expansion map from principal_expansion config
+    let mut expansion_map: std::collections::HashMap<String, Vec<(String, String)>> = std::collections::HashMap::new();
+
+    if let Some(expansions) = &schema.principal_expansion {
+        for exp in expansions {
+            expansion_map.entry(exp.from.clone())
+                .or_insert_with(Vec::new)
+                .push((exp.to.clone(), exp.via_relationship.clone()));
+        }
+    }
+
+    code.push_str("/// Principal expansion configuration\n");
+    code.push_str("impl PrincipalType {\n");
+    code.push_str("    /// Returns the types this principal expands to, along with the relationship used\n");
+    code.push_str("    pub const fn expand_to(self) -> &'static [(PrincipalType, RelationshipType)] {\n");
+    code.push_str("        match self {\n");
+
+    for entity in &principals {
+        let variant = to_pascal_case(&entity.name);
+
+        if let Some(expansions) = expansion_map.get(&entity.name) {
+            code.push_str(&format!("            Self::{} => &[\n", variant));
+            for (target, relationship) in expansions {
+                let target_variant = to_pascal_case(target);
+                let rel_variant = to_pascal_case(relationship);
+                code.push_str(&format!(
+                    "                (PrincipalType::{}, RelationshipType::{}),\n",
+                    target_variant, rel_variant
+                ));
+            }
+            code.push_str("            ],\n");
+        } else {
+            code.push_str(&format!("            Self::{} => &[],\n", variant));
+        }
+    }
+
+    code.push_str("        }\n");
+    code.push_str("    }\n");
+    code.push_str("}\n");
+
+    code
+}
+
+fn generate_resource_hierarchy(schema: &Schema) -> String {
+    let mut code = String::new();
+
+    // Get resources
+    let resources: Vec<_> = schema.entity_types.iter()
+        .filter(|e| e.category == EntityCategory::Resource)
+        .collect();
+
+    if resources.is_empty() {
+        return String::new();
+    }
+
+    // Build parent map from resource_hierarchy config
+    let mut parent_map: std::collections::HashMap<String, Vec<(String, String)>> = std::collections::HashMap::new();
+
+    if let Some(hierarchies) = &schema.resource_hierarchy {
+        for hierarchy in hierarchies {
+            for parent in &hierarchy.parents {
+                parent_map.entry(hierarchy.child.clone())
+                    .or_insert_with(Vec::new)
+                    .push((parent.parent_type.clone(), parent.via_relationship.clone()));
+            }
+        }
+    }
+
+    code.push_str("/// Resource hierarchy configuration\n");
+    code.push_str("impl ResourceType {\n");
+    code.push_str("    /// Returns the parent types of this resource, along with the relationship used\n");
+    code.push_str("    pub const fn parent_types(self) -> &'static [(ResourceType, RelationshipType)] {\n");
+    code.push_str("        match self {\n");
+
+    for entity in &resources {
+        let variant = to_pascal_case(&entity.name);
+
+        if let Some(parents) = parent_map.get(&entity.name) {
+            code.push_str(&format!("            Self::{} => &[\n", variant));
+            for (parent_type, relationship) in parents {
+                let parent_variant = to_pascal_case(parent_type);
+                let rel_variant = to_pascal_case(relationship);
+                code.push_str(&format!(
+                    "                (ResourceType::{}, RelationshipType::{}),\n",
+                    parent_variant, rel_variant
+                ));
+            }
+            code.push_str("            ],\n");
+        } else {
+            // Leaf node - no parents
+            code.push_str(&format!("            Self::{} => &[],\n", variant));
+        }
+    }
+
+    code.push_str("        }\n");
+    code.push_str("    }\n");
+    code.push_str("}\n");
+
+    code
+}
+
+fn generate_reachability_table(schema: &Schema) -> String {
+    let mut code = String::new();
+
+    code.push_str("/// Reachability information for path pruning\n");
+    code.push_str("#[derive(Copy, Clone, Debug)]\n");
+    code.push_str("pub struct ReachabilityPaths {\n");
+    code.push_str("    pub direct_grant: bool,           // P → R (direct grant exists)\n");
+    code.push_str("    pub via_expansion: bool,          // P → P' → R (expand principal first)\n");
+    code.push_str("    pub via_hierarchy: bool,          // P → R' → R (check parent resources)\n");
+    code.push_str("    pub via_both: bool,               // P → P' → R' → R (both expansions)\n");
+    code.push_str("}\n\n");
+
+    code.push_str("impl ReachabilityPaths {\n");
+    code.push_str("    pub const fn any_path_exists(self) -> bool {\n");
+    code.push_str("        self.direct_grant || self.via_expansion || self.via_hierarchy || self.via_both\n");
+    code.push_str("    }\n");
+    code.push_str("}\n\n");
+
+    // Get principal and resource types
+    let principals: Vec<_> = schema.entity_types.iter()
+        .filter(|e| e.category == EntityCategory::Principal)
+        .collect();
+
+    let resources: Vec<_> = schema.entity_types.iter()
+        .filter(|e| e.category == EntityCategory::Resource)
+        .collect();
+
+    let num_principals = principals.len();
+    let num_resources = resources.len();
+
+    // Compute reachability for each (principal, resource) pair
+    code.push_str(&format!("/// Compile-time reachability table: [principals][resources]\n"));
+    code.push_str(&format!("pub const REACHABILITY_TABLE: [[ReachabilityPaths; {}]; {}] = [\n", num_resources, num_principals));
+
+    for principal in &principals {
+        code.push_str("    [\n");
+
+        for resource in &resources {
+            let paths = compute_reachability_paths(schema, principal, resource);
+            code.push_str(&format!("        ReachabilityPaths {{ \
+                direct_grant: {}, via_expansion: {}, via_hierarchy: {}, via_both: {} }}, // {} → {}\n",
+                paths.direct_grant, paths.via_expansion, paths.via_hierarchy, paths.via_both,
+                principal.name, resource.name));
+        }
+
+        code.push_str("    ],\n");
+    }
+
+    code.push_str("];\n");
+
+    code
+}
+
+fn compute_reachability_paths(schema: &Schema, principal: &EntityType, resource: &EntityType) -> ReachabilityPaths {
+    // TODO: Add schema validation - ensure no cycles, valid relationships, etc.
+
+    let mut paths = ReachabilityPaths {
+        direct_grant: false,
+        via_expansion: false,
+        via_hierarchy: false,
+        via_both: false,
+    };
+
+    // Check direct: Can principal grant to resource directly?
+    paths.direct_grant = can_grant_to(schema, &principal.name, &resource.name);
+
+    // Check via expansion: P → P' → R
+    // Get all types this principal can expand to
+    let expansion_types = get_principal_expansions(schema, &principal.name);
+    for expanded_type in &expansion_types {
+        if can_grant_to(schema, expanded_type, &resource.name) {
+            paths.via_expansion = true;
+            break;
+        }
+    }
+
+    // Check via hierarchy: P → R' → R
+    // Get all ancestors of this resource
+    let ancestors = get_resource_ancestors(schema, &resource.name);
+    for ancestor in &ancestors {
+        if can_grant_to(schema, &principal.name, ancestor) {
+            paths.via_hierarchy = true;
+            break;
+        }
+    }
+
+    // Check via both: P → P' → R' → R
+    if !paths.via_both {  // Only check if not already found
+        for expanded_type in &expansion_types {
+            for ancestor in &ancestors {
+                if can_grant_to(schema, expanded_type, ancestor) {
+                    paths.via_both = true;
+                    break;
+                }
+            }
+            if paths.via_both {
+                break;
+            }
+        }
+    }
+
+    paths
+}
+
+fn can_grant_to(schema: &Schema, subject_type: &str, resource_type: &str) -> bool {
+    schema.relationships.iter().any(|rel| {
+        rel.subject_types.contains(&subject_type.to_string()) &&
+        rel.resource_types.contains(&resource_type.to_string())
+    })
+}
+
+fn get_principal_expansions(schema: &Schema, principal_type: &str) -> Vec<String> {
+    let mut expansions = vec![];
+
+    if let Some(expansion_rules) = &schema.principal_expansion {
+        for rule in expansion_rules {
+            if rule.from == principal_type {
+                expansions.push(rule.to.clone());
+                // Recursively get expansions of expansions
+                let nested = get_principal_expansions(schema, &rule.to);
+                expansions.extend(nested);
+            }
+        }
+    }
+
+    expansions
+}
+
+fn get_resource_ancestors(schema: &Schema, resource_type: &str) -> Vec<String> {
+    let mut ancestors = vec![];
+
+    if let Some(hierarchies) = &schema.resource_hierarchy {
+        for hierarchy in hierarchies {
+            if hierarchy.child == resource_type {
+                for parent in &hierarchy.parents {
+                    ancestors.push(parent.parent_type.clone());
+                    // Recursively get ancestors of ancestors
+                    let nested = get_resource_ancestors(schema, &parent.parent_type);
+                    ancestors.extend(nested);
+                }
+            }
+        }
+    }
+
+    ancestors
 }
 
 fn to_pascal_case(s: &str) -> String {
