@@ -12,7 +12,7 @@ This is a STRESS TEST - not for regular benchmarking!
 import requests
 import time
 
-BASE_URL = "http://localhost:5001"
+BASE_URL = "http://localhost:5002"
 TENANT = "999"  # Different tenant to avoid conflicts
 
 # Massive scale configuration
@@ -67,7 +67,7 @@ def load_massive_data():
 
     # 3. Group grants on collections - MASSIVE FANOUT!
     # Each group gets grants on 50% of collections (randomized)
-    print(f"📊 Building group→collection grants (MASSIVE: ~250K)...")
+    print(f"📊 Building group→collection grants (MASSIVE: ~500K)...")
     import random
     random.seed(42)  # Reproducible
 

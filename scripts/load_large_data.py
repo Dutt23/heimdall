@@ -7,7 +7,7 @@ import requests
 import random
 
 # Configuration
-RUST_URL = "http://localhost:5001"
+RUST_URL = "http://localhost:5002"
 TENANT_ID = "123"
 USER_ID = 742
 GRID_ID = 9001
@@ -113,7 +113,7 @@ def load_large_data():
     print()
 
     # Load in batches
-    batch_size = 1000
+    batch_size = 5000
     total = len(relationships)
     succeeded = 0
 

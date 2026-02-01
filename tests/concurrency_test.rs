@@ -6,6 +6,15 @@ use deadpool_redis::{Config, Runtime};
 use std::sync::Arc;
 use std::time::Instant;
 
+// Helper to parse old SRN format for tests
+fn parse_srn(srn: &str) -> (&str, u32) {
+    let parts: Vec<&str> = srn.split(':').collect();
+    let entity_type = parts[0];
+    let id_str = parts[1].trim_start_matches(|c: char| !c.is_numeric());
+    let id = id_str.parse::<u32>().unwrap();
+    (entity_type, id)
+}
+
 async fn setup_test() -> (Arc<BitmapStore>, Arc<ComputeEngine>, deadpool_redis::Pool) {
     let cfg = Config::from_url("redis://localhost:6379");
     let pool = cfg.create_pool(Some(Runtime::Tokio1)).unwrap();
@@ -57,7 +66,15 @@ async fn test_concurrent_requests_same_query() {
 
         let handle = tokio::spawn(async move {
             let req_start = Instant::now();
-            let pairs = engine_clone.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+            let (subj_type, subj_id) = parse_srn("user:u_742");
+            let (res_type, res_id) = parse_srn("grid:r_9001");
+            let pairs = engine_clone.compute_pairs(
+                &tenant,
+                heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+                subj_id,
+                heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+                res_id
+            ).await.unwrap();
             let elapsed = req_start.elapsed();
             (i, pairs.len(), elapsed)
         });
@@ -131,10 +148,16 @@ async fn test_concurrent_requests_different_queries() {
 
         let handle = tokio::spawn(async move {
             let req_start = Instant::now();
+            let subj_srn = format!("user:u_74{}", grid_id);
+            let res_srn = format!("grid:r_900{}", grid_id);
+            let (subj_type, subj_id) = parse_srn(&subj_srn);
+            let (res_type, res_id) = parse_srn(&res_srn);
             let pairs = engine_clone.compute_pairs(
                 &tenant,
-                &format!("user:u_74{}", grid_id),
-                &format!("grid:r_900{}", grid_id)
+                heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+                subj_id,
+                heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+                res_id
             ).await.unwrap();
             let elapsed = req_start.elapsed();
             (grid_id, pairs.len(), elapsed)
@@ -176,12 +199,26 @@ async fn test_cache_hit_after_first_request() {
 
     // First request (cold cache)
     let start1 = Instant::now();
-    let pairs1 = engine.compute_pairs(tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs1 = engine.compute_pairs(
+        tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
     let time1 = start1.elapsed();
 
     // Second request (should hit cache)
     let start2 = Instant::now();
-    let pairs2 = engine.compute_pairs(tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let pairs2 = engine.compute_pairs(
+        tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
     let time2 = start2.elapsed();
 
     println!("First request: {:?}", time1);

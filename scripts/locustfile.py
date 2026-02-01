@@ -7,14 +7,14 @@ Usage:
     pip install locust msgpack
 
     # Run load test (Web UI)
-    locust -f locustfile.py --host=http://localhost:5001
+    locust -f locustfile.py --host=http://localhost:5002
 
     # Run headless (command line)
-    locust -f locustfile.py --host=http://localhost:5001 \
+    locust -f locustfile.py --host=http://localhost:5002 \
            --users 10 --spawn-rate 2 --run-time 1m --headless
 
     # Run with specific test
-    locust -f locustfile.py --host=http://localhost:5001 \
+    locust -f locustfile.py --host=http://localhost:5002 \
            SmallScaleTest --users 10 --spawn-rate 2
 """
 
@@ -144,8 +144,10 @@ class SmallScaleTest(HttpUser):
 
         payload = {
             "tenant_id": TENANT_ID,
-            "subject_srn": f"user:u_{user_id}",
-            "resource_srn": f"grid:r_{grid_id}"
+            "subject_type": "user",
+            "subject_id": user_id,
+            "resource_type": "grid",
+            "resource_id": grid_id
         }
 
         with self.client.post(
@@ -200,8 +202,10 @@ class MediumScaleTest(HttpUser):
 
         payload = {
             "tenant_id": TENANT_ID,
-            "subject_srn": f"user:u_{USER_ID}",
-            "resource_srn": f"grid:r_{GRID_ID}"
+            "subject_type": "user",
+            "subject_id": USER_ID,
+            "resource_type": "grid",
+            "resource_id": GRID_ID
         }
 
         with self.client.post(
@@ -256,8 +260,10 @@ class LargeScaleTest(HttpUser):
 
         payload = {
             "tenant_id": TENANT_ID,
-            "subject_srn": f"user:u_{USER_ID}",
-            "resource_srn": f"grid:r_{GRID_ID}"
+            "subject_type": "user",
+            "subject_id": USER_ID,
+            "resource_type": "grid",
+            "resource_id": GRID_ID
             # Uses default msgpack
         }
 

@@ -8,7 +8,7 @@ import requests
 import sys
 from collections import Counter
 
-BASE_URL = "http://localhost:5001"
+BASE_URL = "http://localhost:5002"
 TENANT_ID = "123"
 USER_ID = 742
 GRID_ID = 9001
@@ -27,8 +27,10 @@ def verify_pair_count():
     # Query the service
     resp = requests.post(f"{BASE_URL}/compute-pairs", json={
         'tenant_id': TENANT_ID,
-        'subject_srn': f'user:u_{USER_ID}',
-        'resource_srn': f'grid:r_{GRID_ID}',
+        'subject_type': 'user',
+        'subject_id': USER_ID,
+        'resource_type': 'grid',
+        'resource_id': GRID_ID,
         'format': 'json'
     })
 

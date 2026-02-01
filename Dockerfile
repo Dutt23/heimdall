@@ -26,6 +26,6 @@ RUN apt-get update && \
 
 COPY --from=builder /app/target/release/authz-cache /usr/local/bin/
 
-EXPOSE 8080
+EXPOSE 8081
 
 CMD ["authz-cache"]

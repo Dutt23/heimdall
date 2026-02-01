@@ -201,27 +201,52 @@ impl Relationship for GrantRelationship {
 
 /// Factory to get the right relationship handler
 /// Handles high-fanout relationships with appropriate bidirectional + aggregate strategies
-pub fn get_relationship_handler(subject_type: &str, resource_type: &str) -> Box<dyn Relationship + Send> {
-    match (subject_type, resource_type) {
-        // Membership (low cardinality - use SET)
-        ("user", "group") => Box::new(MembershipRelationship),
+// Static instances to avoid heap allocation
+static MEMBERSHIP: MembershipRelationship = MembershipRelationship;
+static GRANT: GrantRelationship = GrantRelationship;
+static CONTAINMENT: ContainmentRelationship = ContainmentRelationship;
+static SET_CONTAINMENT: SetContainmentRelationship = SetContainmentRelationship;
 
-        // High-cardinality containment (use BITMAP for intersection)
-        ("grid", "collection") | ("dashboard", "collection") => Box::new(ContainmentRelationship),
+pub fn get_relationship_handler(subject_type: &str, resource_type: &str) -> &'static dyn Relationship {
+    // Try to determine relationship type from schema (generic approach!)
 
-        // Low-cardinality containment (use SET)
-        ("grid", "workspace") => Box::new(SetContainmentRelationship),
-        ("collection", "workspace") => Box::new(SetContainmentRelationship),
-        ("workspace", "portfolio") => Box::new(SetContainmentRelationship),
-
-        // Grants (MUST use BITMAP for aggregate filters!)
-        // Both user and group grants work the same way
-        ("group", "collection") | ("group", "workspace") | ("group", "portfolio") | ("group", "grid") => Box::new(GrantRelationship),
-        ("user", "collection") | ("user", "workspace") | ("user", "portfolio") | ("user", "grid") => Box::new(GrantRelationship),
-
-        _ => {
-            // Unsupported relationship type
-            Box::new(MembershipRelationship)  // Fallback
+    // First, try Principal → Principal (e.g., user → group)
+    if let (Some(subj_type), Some(res_type)) = (
+        crate::PrincipalType::from_str(subject_type),
+        crate::PrincipalType::from_str(resource_type)
+    ) {
+        if let Some(rel_type) = crate::lookup_principal_to_principal(subj_type, res_type) {
+            return match rel_type.storage_strategy() {
+                crate::StorageStrategy::Set => &MEMBERSHIP,
+                crate::StorageStrategy::Bitmap => &CONTAINMENT,
+            };
         }
     }
+
+    // Try Principal → Resource (e.g., group → folder)
+    if let (Some(principal_type), Some(resource_type_enum)) = (
+        crate::PrincipalType::from_str(subject_type),
+        crate::ResourceType::from_str(resource_type)
+    ) {
+        if let Some(rel_type) = crate::lookup_principal_to_resource(principal_type, resource_type_enum) {
+            // Grants relationship - always uses BITMAP for aggregate filters
+            return &GRANT;
+        }
+    }
+
+    // Try Resource → Resource (e.g., flow → folder)
+    if let (Some(subj_type), Some(res_type)) = (
+        crate::ResourceType::from_str(subject_type),
+        crate::ResourceType::from_str(resource_type)
+    ) {
+        if let Some(rel_type) = crate::lookup_resource_to_resource(subj_type, res_type) {
+            return match rel_type.storage_strategy() {
+                crate::StorageStrategy::Set => &SET_CONTAINMENT,
+                crate::StorageStrategy::Bitmap => &CONTAINMENT,
+            };
+        }
+    }
+
+    // Fallback for unknown relationships
+    &MEMBERSHIP
 }

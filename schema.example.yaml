@@ -1,0 +1,80 @@
+# Example Schema for Heimdall Authorization System
+# Copy this to schema.yaml and customize for your application
+#
+# This example shows a document management system with teams and documents
+
+version: "1.0"
+chunk_size: 100000
+
+# Entity Types
+entity_types:
+  # Principals (subjects that can have permissions)
+  - name: "user"
+    category: "principal"
+    uses_aggregates: true
+
+  - name: "team"
+    category: "principal"
+    uses_aggregates: false
+
+  # Resources (objects that can be accessed)
+  - name: "document"
+    category: "resource"
+
+  - name: "folder"
+    category: "resource"
+
+  - name: "project"
+    category: "resource"
+
+# Relationships
+relationships:
+  # Principal → Principal: User membership in teams
+  - name: "membership"
+    subject_types: ["user"]
+    resource_types: ["team"]
+    storage_strategy: "set"
+    bidirectional: false
+    uses_aggregates: false
+
+  # Principal → Resource: Permission grants
+  - name: "grants"
+    subject_types: ["user", "team"]
+    resource_types: ["document", "folder", "project"]
+    storage_strategy: "bitmap"
+    bidirectional: true
+    uses_aggregates: true
+
+  # Resource → Resource: Document in folder
+  - name: "document_containment"
+    subject_types: ["document"]
+    resource_types: ["folder"]
+    storage_strategy: "set"
+    bidirectional: true
+    uses_aggregates: false
+
+  # Resource → Resource: Folder in project
+  - name: "folder_containment"
+    subject_types: ["folder"]
+    resource_types: ["project"]
+    storage_strategy: "set"
+    bidirectional: true
+    uses_aggregates: false
+
+# Principal Expansion Rules
+principal_expansion:
+  - from: "user"
+    to: "team"
+    via_relationship: "membership"
+
+# Resource Hierarchy
+resource_hierarchy:
+  - child: "document"
+    parents:
+      - type: "folder"
+        via_relationship: "document_containment"
+
+  - child: "folder"
+    parents:
+      - type: "project"
+        via_relationship: "folder_containment"

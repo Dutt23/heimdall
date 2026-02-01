@@ -6,17 +6,56 @@ help: ## Show this help message
 	@echo 'Available targets:'
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-build: ## Build the project
+build: check-schema ## Build the project (compiles schema.yaml → schema_types.rs)
 	cargo build
 
-release: ## Build the project in release mode
+release: check-schema ## Build the project in release mode
 	cargo build --release
 
-run: ## Run the project locally
+run: check-schema ## Run the project locally (requires schema.yaml)
 	cargo run
 
-test: ## Run tests
+check-schema: ## Verify schema.yaml exists (internal target)
+	@if [ ! -f schema.yaml ]; then \
+		echo ""; \
+		echo "❌ ERROR: schema.yaml not found!"; \
+		echo ""; \
+		echo "📋 To fix this:"; \
+		echo "   1. Copy the example schema:"; \
+		echo "      cp schema.example.yaml schema.yaml"; \
+		echo ""; \
+		echo "   2. Customize for your application:"; \
+		echo "      vim schema.yaml"; \
+		echo ""; \
+		echo "   3. Try again:"; \
+		echo "      make build"; \
+		echo ""; \
+		echo "   See SCHEMA.md for detailed documentation."; \
+		echo ""; \
+		exit 1; \
+	fi
+
+test: ## Run tests (uses schema.test.yaml via .cargo/config.toml)
 	cargo test
+
+test-sequential: ## Run tests sequentially (avoids Redis test isolation issues)
+	cargo test -- --test-threads=1
+
+schema-check: ## Verify schema.yaml is valid and compiles
+	@echo "🔍 Checking schema.yaml..."
+	@if [ ! -f schema.yaml ]; then \
+		echo "❌ schema.yaml not found"; \
+		echo "   Run: cp schema.example.yaml schema.yaml"; \
+		exit 1; \
+	fi
+	@echo "✅ schema.yaml exists"
+	@echo "🔨 Compiling schema..."
+	@if cargo build --quiet 2>&1; then \
+		echo "✅ Schema compiles successfully"; \
+	else \
+		echo "❌ Schema compilation failed - run 'cargo build' to see errors"; \
+		exit 1; \
+	fi
 
 fmt: ## Format code
 	cargo fmt
@@ -102,21 +141,21 @@ benchmark-single: ## Run single request benchmark on current dataset
 	@echo "Running single request benchmark (5 runs)..."
 	@python3 -c "\
 import requests, time; \
-[print(f'Run {i}: {(lambda: (time.time(), requests.post(\"http://localhost:5001/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_srn\": \"user:u_742\", \"resource_srn\": \"grid:r_9001\"})))()[1].elapsed.total_seconds() * 1000:.2f}ms - {(lambda r: len(r.json()[\"pairs\"]))(requests.post(\"http://localhost:5001/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_srn\": \"user:u_742\", \"resource_srn\": \"grid:r_9001\"})):,} pairs') or time.sleep(0.1) for i in range(1, 6)]"
+[print(f'Run {i}: {(lambda: (time.time(), requests.post(\"http://localhost:5002/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_type\": \"user\", \"subject_id\": 742, \"resource_type\": \"grid\", \"resource_id\": 9001})))()[1].elapsed.total_seconds() * 1000:.2f}ms - {(lambda r: len(r.json()[\"pairs\"]))(requests.post(\"http://localhost:5002/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_type\": \"user\", \"subject_id\": 742, \"resource_type\": \"grid\", \"resource_id\": 9001})):,} pairs') or time.sleep(0.1) for i in range(1, 6)]"
 
 # Load testing
 locust-small: load-small ## Run Locust test on small dataset
 	@echo "Running Locust test on small dataset (100 users, 30s)..."
-	python3 -m locust -f scripts/locustfile.py --host=http://localhost:5001 SmallScaleTest --users 100 --spawn-rate 10 --run-time 30s --headless
+	python3 -m locust -f scripts/locustfile.py --host=http://localhost:5002 SmallScaleTest --users 100 --spawn-rate 10 --run-time 30s --headless
 
 locust-medium: load-medium ## Run Locust test on medium dataset
 	@echo "Running Locust test on medium dataset (100 users, 30s)..."
 	@sleep 2
-	python3 -m locust -f scripts/locustfile.py --host=http://localhost:5001 MediumScaleTest --users 100 --spawn-rate 10 --run-time 30s --headless
+	python3 -m locust -f scripts/locustfile.py --host=http://localhost:5002 MediumScaleTest --users 100 --spawn-rate 10 --run-time 30s --headless
 
 locust-large: load-large ## Run Locust test on large dataset
 	@echo "Running Locust test on large dataset (100 users, 30s)..."
-	python3 -m locust -f scripts/locustfile.py --host=http://localhost:5001 LargeScaleTest --users 100 --spawn-rate 10 --run-time 30s --headless
+	python3 -m locust -f scripts/locustfile.py --host=http://localhost:5002 LargeScaleTest --users 100 --spawn-rate 10 --run-time 30s --headless
 
 locust-all: ## Run Locust tests on all datasets sequentially
 	@echo "Running all Locust tests..."
@@ -147,11 +186,11 @@ test-suite: ## Run complete test suite (build, unit tests, benchmarks, load test
 # Quick verification
 verify: ## Quick verification (health check + single query)
 	@echo "Verifying service..."
-	@curl -s http://localhost:5001/health | jq . || echo "❌ Service not running"
+	@curl -s http://localhost:5002/health | jq . || echo "❌ Service not running"
 	@echo "\nRunning test query..."
 	@python3 -c "\
 import requests; \
-resp = requests.post('http://localhost:5001/compute-pairs', json={'tenant_id': '123', 'subject_srn': 'user:u_742', 'resource_srn': 'grid:r_9001'}); \
+resp = requests.post('http://localhost:5002/compute-pairs', json={'tenant_id': '123', 'subject_type': 'user', 'subject_id': 742, 'resource_type': 'grid', 'resource_id': 9001}); \
 pairs = len(resp.json()['pairs']) if resp.status_code == 200 else 0; \
 print(f'✅ Service healthy - returned {pairs:,} pairs') if pairs > 0 else print('❌ Query failed')"
 
@@ -163,19 +202,19 @@ wrk-small: load-small ## wrk test on small dataset (100 connections)
 	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
 	@echo "Running wrk on small dataset (100 connections, 30s)..."
 	@sleep 2
-	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5001
+	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5002
 
 wrk-medium: load-medium ## wrk test on medium dataset (100 connections)
 	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
 	@echo "Running wrk on medium dataset (100 connections, 30s)..."
 	@sleep 2
-	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5001
+	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5002
 
 wrk-large: load-large ## wrk test on large dataset (100 connections)
 	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
 	@echo "Running wrk on large dataset (100 connections, 30s)..."
 	@sleep 2
-	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5001
+	wrk -t14 -c100 -d30s -s scripts/wrk_test.lua http://localhost:5002
 
 wrk-extralarge: ## wrk test on extra-large dataset (200 connections)
 	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
@@ -184,7 +223,7 @@ wrk-extralarge: ## wrk test on extra-large dataset (200 connections)
 	@python3 scripts/load_large_data.py 2>&1 | grep -E "(✓|pairs)" || true
 	@sleep 2
 	@echo "Running wrk on extra-large dataset (200 connections, 30s)..."
-	wrk -t14 -c200 -d30s -s scripts/wrk_test.lua http://localhost:5001
+	wrk -t14 -c200 -d30s -s scripts/wrk_test.lua http://localhost:5002
 
 wrk-massive: ## STRESS TEST - wrk on MASSIVE dataset (300K+ relationships, 100 connections)
 	@command -v wrk >/dev/null 2>&1 || { echo "❌ wrk not installed. Run: brew install wrk"; exit 1; }
@@ -204,7 +243,7 @@ wrk-massive: ## STRESS TEST - wrk on MASSIVE dataset (300K+ relationships, 100 c
 	@docker stats --no-stream 2f87ebc32945 --format "Memory: {{.MemUsage}}" 2>/dev/null | tee -a /tmp/massive_test_metrics.txt || true
 	@echo "\n🔥 Running wrk stress test (100 connections, 60s)..."
 	@echo "WARNING: Expect high latency with 527K+ pairs per response!\n"
-	wrk -t14 -c100 -d60s -s scripts/wrk_massive.lua http://localhost:5001
+	wrk -t14 -c100 -d60s -s scripts/wrk_massive.lua http://localhost:5002
 	@echo "\n🔍 Verifying correctness..."
 	@python3 scripts/verify_massive.py
 	@echo "\n📊 Final DragonflyDB Stats:"
