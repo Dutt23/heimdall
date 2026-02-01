@@ -1,8 +1,5 @@
-# Cargo configuration
+[build]
+rustflags = ["-C", "target-cpu=native"]
 
-[env]
-# Use test schema for all test runs
-SCHEMA_PATH = { value = "schema.test.yaml", force = false, relative = true }
-
-# Override in production builds:
-# SCHEMA_PATH=schema.yaml cargo build --release
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "target-cpu=native"]

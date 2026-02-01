@@ -1,35 +1,249 @@
-# heimdall: Authorization Fanout Optimization
+# Heimdall: Schema-Driven Authorization System
 
-High-performance Redis-based pre-filtering cache for authorization systems using bitmaps and aggregate filters.
+Authorization cache service built with Rust, Redis/DragonflyDB, and bitmap-based storage.
 
-**Named after Heimdall**, the all-seeing Norse guardian of the Bifrost bridge who could detect threats from miles away - just like this cache identifies relevant permission grants from massive search spaces.
+Heimdall is a schema-driven authorization system that generates optimized Rust code at compile time. Define your entity types (users, teams, documents, etc.) in a YAML schema, and Heimdall automatically generates type-safe code with O(1) lookups and intelligent path pruning.
+
+---
+
+## Key Features
+
+- **Schema-Driven**: Define entities in YAML, get optimized Rust code
+- **Build-Time Optimization**: Pre-computes reachability, generates O(1) lookup tables
+- **Bitmap Storage**: Efficient relationship storage using Redis bitmaps
+- **Aggregate Filtering**: Reduces principals to check by 99%+
+- **Type-Safe**: Compile-time validation of entity types and relationships
+- **Generic**: Works with any entity types, no hardcoded domains
+- **Redis-Backed**: Uses DragonflyDB/Redis for distributed caching
+
+---
+
+## Quick Start
+
+### 1. Define Your Schema
+
+```bash
+# Copy the example schema
+cp schema.example.yaml schema.yaml
+```
+
+```yaml
+# schema.yaml - Define your authorization model
+version: "1.0"
+
+entity_types:
+  - name: "user"
+    category: "principal"
+  - name: "team"
+    category: "principal"
+  - name: "document"
+    category: "resource"
+  - name: "folder"
+    category: "resource"
+
+relationships:
+  - name: "membership"
+    subject_types: ["user"]
+    resource_types: ["team"]
+    storage_strategy: "set"      # Low cardinality
+
+  - name: "grants"
+    subject_types: ["user", "team"]
+    resource_types: ["document", "folder"]
+    storage_strategy: "bitmap"   # High cardinality
+    uses_aggregates: true        # Enable filtering
+    bidirectional: true
+
+principal_expansion:
+  - from: "user"
+    to: "team"
+    via_relationship: "membership"
+
+resource_hierarchy:
+  - child: "document"
+    parents:
+      - type: "folder"
+        via_relationship: "containment"
+```
+
+### 2. Build (Generates Optimized Code)
+
+```bash
+cargo build --release
+```
+
+**What happens:**
+1. build.rs reads your schema.yaml
+2. Generates enums for entity types
+3. Creates O(1) lookup tables
+4. Computes reachability paths
+5. Compiles everything into your binary
+
+### 3. Run
+
+```bash
+cargo run --release
+```
+
+Your custom entity types are now available via the API!
+
+---
+
+## Build-Time Code Generation
+
+### What Gets Generated
+
+When you run `cargo build`, Heimdall generates ~300 lines of optimized Rust code from your schema:
+
+#### 1. Type-Safe Enums
+
+```rust
+// Generated from your schema
+pub enum PrincipalType {
+    User = 0,
+    Team = 1,
+}
+
+pub enum ResourceType {
+    Document = 0,
+    Folder = 1,
+}
+```
+
+#### 2. O(1) Lookup Tables
+
+```rust
+// Constant-time relationship lookups (no hash maps!)
+pub const fn lookup_principal_to_resource(
+    principal: PrincipalType,
+    resource: ResourceType,
+) -> Option<RelationshipType> {
+    // Array access: ~1-2 CPU cycles
+    LOOKUP_TABLE[principal as usize][resource as usize]
+}
+```
+
+#### 3. Reachability Table (Path Pruning)
+
+```rust
+// Pre-computed at build time from your schema
+pub const REACHABILITY_TABLE: [[ReachabilityPaths; 2]; 2] = [
+    [
+        // User → Document
+        ReachabilityPaths {
+            direct_grant: true,      // user CAN grant to document
+            via_expansion: true,     // user → team → document exists
+            via_hierarchy: true,     // user → folder exists
+            via_both: true           // user → team → folder exists
+        },
+        // ... other combinations
+    ],
+];
+
+// Runtime: O(1) fast reject
+let paths = REACHABILITY_TABLE[User][Document];
+if !paths.any_path_exists() {
+    return vec![];  // No point checking!
+}
+```
+
+#### 4. Schema Configuration
+
+```rust
+// What types can this principal expand to?
+impl PrincipalType {
+    pub const fn expand_to(self) -> &'static [(PrincipalType, RelationshipType)] {
+        match self {
+            Self::User => &[(PrincipalType::Team, RelationshipType::Membership)],
+            Self::Team => &[],
+        }
+    }
+}
+
+// What are the parent types?
+impl ResourceType {
+    pub const fn parent_types(self) -> &'static [(ResourceType, RelationshipType)] {
+        match self {
+            Self::Document => &[(ResourceType::Folder, RelationshipType::Containment)],
+            Self::Folder => &[],
+        }
+    }
+}
+```
+
+### Build Process
+
+```
+┌─────────────────────┐
+│   schema.yaml       │  ← Your entity definitions (YAML)
+└──────────┬──────────┘
+           │ cargo build
+           ↓
+┌─────────────────────┐
+│    build.rs         │  ← Rust build script
+│  - Validates schema │      - Checks file exists
+│  - Parses YAML      │      - Validates structure
+│  - Computes paths   │      - Graph traversal
+│  - Generates code   │      - Creates lookup tables
+└──────────┬──────────┘
+           ↓
+┌─────────────────────┐
+│  schema_types.rs    │  ← Generated Rust code (~300 lines)
+│  - Type-safe enums  │      in target/debug/build/.../out/
+│  - Const functions  │
+│  - Lookup tables    │
+└──────────┬──────────┘
+           │ rustc
+           ↓
+┌─────────────────────┐
+│   Your Binary       │  ← Optimized with schema baked in
+│  - Zero runtime cost│
+│  - Type safety      │
+│  - O(1) lookups     │
+└─────────────────────┘
+```
+
+**Key Benefits:**
+- Zero runtime overhead - All lookups are compile-time constants
+- Type safety - Compiler catches invalid entity types
+- Fast builds - Only regenerates when schema changes
+- No dynamic parsing - Schema is compiled, not loaded at runtime
+
+See [SCHEMA.md](SCHEMA.md) for detailed schema documentation.
 
 ---
 
 ## Executive Summary
 
-heimdall solves the **sparse grant fanout problem** - when checking if principals (users/groups) can access resources (documents/folders), most permission checks return empty, but you still need to query for all combinations.
+Heimdall solves the **sparse grant fanout problem** - when checking if principals (users/groups) can access resources (documents/folders), most permission checks return empty, but you still need to query for all combinations.
 
-**Performance**:
-- Small (542 pairs, 15KB): **1,404 req/s @ 500 concurrent users**
-- Medium (1,507 pairs, 40KB): **310 req/s @ 100 users**
-- Large (13,301 pairs, 310KB): **258 req/s @ 100 users**
-- Extra-large (52,600 pairs, 1.5MB): **5,080 req/s @ 200 users** (wrk)
+**Performance** (Apple M4 Max, 14 cores, DragonflyDB):
+- Small (~100 pairs): 67,390 req/s, 1.91ms mean latency
+- Medium (~1K pairs): 10,746 req/s, 8.09ms mean latency
+- Large (~12.7K pairs): 6,804 req/s, 13.25ms mean latency
 
-**vs Naive Traversal**: 20-40x faster, reducing 250K queries to 500-50K
+**Latency Percentiles (Small Dataset)**:
+- P50: 1.03ms | P95: 5.27ms | P99: 7.78ms
+
+**vs Naive Traversal**: Reduces 250K queries to 500-13K pairs
 
 ---
 
 ## Table of Contents
 
+- [Key Features](#key-features)
+- [Quick Start](#quick-start)
+- [Build-Time Code Generation](#build-time-code-generation)
+  - [What Gets Generated](#what-gets-generated)
+  - [Build Process](#build-process)
 - [The Problem: Sparse Grant Fanout](#the-problem-sparse-grant-fanout)
 - [The Solution](#the-solution)
 - [Performance Results](#performance-results)
 - [How It Works](#how-it-works)
 - [API Reference](#api-reference)
-- [Quick Start](#quick-start)
 - [Configuration](#configuration)
 - [Trade-offs & Limitations](#trade-offs--limitations)
+- [Schema Documentation](#schema-documentation)
 
 ---
 
@@ -102,35 +316,26 @@ The cache identifies *existence* of grants; your service queries the database fo
 
 ## Performance Results
 
-**Environment**: M1/M2 Mac (14 cores), 8GB RAM, DragonflyDB, localhost
-**Optimizations**: Pipelined bitmap fetching, response caching, MessagePack format
+**Environment**: Apple M4 Max (14 cores, ARM64), DragonflyDB, localhost
+**Test Tool**: wrk (HTTP benchmarking tool)
+**Format**: MessagePack serialization
 
-### Load Test Results
+### Benchmark Results (100 Connections, 30s Duration)
 
-| Dataset | Pairs | Payload | Latency (100 users) | Peak Throughput |
-|---------|-------|---------|---------------------|-----------------|
-| **Small** | 542 | 15KB | 3-4ms | 1,404 req/s @ 500 users |
-| **Medium** | 1,507 | 40KB | 14-19ms | 310 req/s @ 100 users |
-| **Large** | 13,301 | 310KB | 18ms | 258 req/s @ 100 users |
-| **Extra-large** | 52,600 | 1.5MB | 37ms | 5,080 req/s @ 200 users |
+| Dataset | Pairs | Throughput | Mean Latency | P50 | P95 | P99 | Success Rate |
+|---------|-------|------------|--------------|-----|-----|-----|--------------|
+| wrk-small | ~100 | 67,390 req/s | 1.91ms | 1.03ms | 5.27ms | 7.78ms | 100% |
+| wrk-medium | ~1K | 10,746 req/s | 8.09ms | 9.79ms | 14.73ms | 18.54ms | 100% |
+| wrk-large | ~12.7K | 6,804 req/s | 13.25ms | 15.80ms | 23.22ms | 34.93ms | 100% |
+| wrk-extralarge | ~52.6K | 4,557 req/s | 34.45ms | 35.08ms | 53.97ms | 64.41ms | 100% |
+| wrk-massive | 527.5K | 377 req/s | 218.33ms | 218.65ms | 323.42ms | 376.30ms | 99.9% |
 
-**Success Rate**: 100% (0 failures across all test scenarios)
+### Observations
 
-### wrk Performance (True Server Performance)
-
-```
-Extra-large dataset (52,600 pairs @ 200 connections):
-Throughput: 5,080 req/s
-Mean latency: 37ms
-P50: 39ms | P95: 51ms | P99: 60ms
-Data transferred: 185GB @ 6.2 GB/s
-```
-
-### Bottleneck Analysis
-
-- **Small datasets (<1K pairs)**: Server-bound, scales to 500+ concurrent users
-- **Large datasets (50K+ pairs)**: Network-bound at high concurrency (100+ users)
-- **Mitigation**: Response caching, pagination, or streaming for very large result sets
+- Throughput scales inversely with payload size
+- P95 latency stays reasonable up to ~50K pairs
+- Massive dataset (527K pairs) represents stress test, not typical workload
+- Single-server capacity: ~5,000-10,000 req/s for typical queries
 
 ---
 
@@ -150,7 +355,7 @@ Data transferred: 185GB @ 6.2 GB/s
 5. Return validated (principal, resource) pairs
 ```
 
-**Result**: 52,600 pairs in ~40ms with 5,080 req/s throughput
+**Result**: Typical queries return 100-13K pairs in 2-13ms
 
 ### Key Optimizations
 
@@ -209,7 +414,7 @@ Computes all (principal, scope) pairs where grants exist.
 }
 ```
 
-**Performance**: 3-450ms median @ 100 users depending on result size
+**Performance**: 2-35ms median depending on result size (100-50K pairs)
 
 ---
 
@@ -317,17 +522,17 @@ TOKIO_WORKER_THREADS=28         # 2x CPU cores for I/O workload
 
 ### When to Use
 
-✅ **Good fit**:
+**Good fit**:
 - High grant sparsity (>95% of possible pairs are empty)
 - Large-scale checks (1,000+ resources per query)
 - Read-heavy workload (10:1 or higher read:write ratio)
-- Cost optimization (reduce database queries by 95-99%)
+- Reducing database queries by 95-99%
 
-❌ **Not a good fit**:
+**Not a good fit**:
 - Dense grants (>50% of pairs have grants)
 - Small-scale checks (<100 resources)
 - Write-heavy workload
-- Need for complex permission logic (time-based, conditional, etc.)
+- Complex permission logic (time-based, conditional, etc.)
 
 ### Limitations
 
@@ -406,11 +611,68 @@ For each chunk, maintain a SET of principals that have ANY grants:
 
 ---
 
+## Schema Documentation
+
+### Schema Files
+
+| File | Purpose | In Git? |
+|------|---------|---------|
+| `schema.yaml` | **YOUR application schema** - Define your entity types | ❌ No (in .gitignore) |
+| `schema.example.yaml` | Template and example schema | ✅ Yes |
+| `schema.test.yaml` | Schema used by integration tests | ✅ Yes |
+| [SCHEMA.md](SCHEMA.md) | Comprehensive schema documentation | ✅ Yes |
+
+### Creating Your Schema
+
+1. **Copy the example:**
+   ```bash
+   cp schema.example.yaml schema.yaml
+   ```
+
+2. **Define your entities:**
+   - Principal types (users, teams, roles, etc.)
+   - Resource types (documents, folders, projects, etc.)
+   - Relationships between them
+   - Storage strategies (SET vs BITMAP)
+
+3. **Build:**
+   ```bash
+   cargo build  # Validates and compiles schema
+   ```
+
+4. **Test:**
+   ```bash
+   SCHEMA_PATH=schema.test.yaml cargo test
+   ```
+
+See [SCHEMA.md](SCHEMA.md) for:
+- Schema structure and syntax
+- Storage strategy selection (SET vs BITMAP)
+- When to use aggregate filtering
+- Example schemas for different use cases
+- Validation and error messages
+
+### Generated Code Location
+
+```bash
+# View generated code
+cat target/debug/build/heimdall-*/out/schema_types.rs
+
+# ~300 lines of optimized Rust code including:
+# - Entity type enums
+# - Relationship lookups
+# - Reachability tables
+# - Configuration methods
+```
+
+---
+
 ## Documentation
 
 | Document | Purpose |
 |----------|---------|
 | [README.md](README.md) | This file - overview and getting started |
+| [SCHEMA.md](SCHEMA.md) | **Schema documentation** - how to define entity types |
 | [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) | Detailed performance benchmarks |
 | [docs/QUERY_FLOW_DOCUMENTATION.md](docs/QUERY_FLOW_DOCUMENTATION.md) | Technical deep-dive |
 

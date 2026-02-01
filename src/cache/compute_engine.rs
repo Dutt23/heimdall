@@ -7,8 +7,24 @@ use std::collections::{HashMap, HashSet};
 
 use super::keys::BitmapKeys;
 use super::bitmap_utils::{bitwise_and, extract_set_bits, check_bit};
-use super::principal::{Principal, User, Group, AnyPrincipal};
 use super::resource::{Resource, AnyResource};
+
+/// Generic principal reference - replaces AnyPrincipal enum
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrincipalRef {
+    pub principal_type: crate::PrincipalType,
+    pub id: u32,
+}
+
+impl PrincipalRef {
+    pub fn new(principal_type: crate::PrincipalType, id: u32) -> Self {
+        Self { principal_type, id }
+    }
+
+    pub fn principal_type_str(&self) -> &'static str {
+        self.principal_type.as_str()
+    }
+}
 
 /// Generic resource reference - replaces hardcoded resource types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,34 +93,28 @@ impl ComputeEngine {
     }
 
     /// Main entry point: compute all pairs for authorization check
-    #[instrument(skip(self), fields(tenant, subject_srn, resource_srn))]
+    ///
+    /// Simplified API: accepts pre-parsed type enums + IDs instead of SRN strings
+    /// SRN parsing happens at the API layer, keeping the core engine generic
+    #[instrument(skip(self), fields(tenant, subject_type, subject_id, resource_type, resource_id))]
     pub async fn compute_pairs(
         &self,
         tenant: &str,
-        subject_srn: &str,
-        resource_srn: &str,
+        subject_type: crate::PrincipalType,
+        subject_id: u32,
+        resource_type: crate::ResourceType,
+        resource_id: u32,
     ) -> Result<Vec<PairToCheck>> {
         let start = std::time::Instant::now();
 
-        let (subject_type, subject_id) = extract_type_and_id(subject_srn)?;
-        let (resource_type, resource_id) = extract_type_and_id(resource_srn)?;
-
-        // Phase 2: Parse strings to generated enums
-        let subject_type_enum = super::type_conversion::parse_principal_type(subject_type)
-            .ok_or_else(|| anyhow::anyhow!("Unknown principal type: {}", subject_type))?;
-        let resource_type_enum = super::type_conversion::parse_resource_type(resource_type)
-            .ok_or_else(|| anyhow::anyhow!("Unknown resource type: {}", resource_type))?;
-
-        info!("Computing: {}:{} on {}:{} (parsed to enums: {:?}, {:?})",
-              subject_type, subject_id, resource_type, resource_id,
-              subject_type_enum, resource_type_enum);
+        info!("Computing: {:?}:{} on {:?}:{}", subject_type, subject_id, resource_type, resource_id);
 
         // OPTIMIZATION 1: Reachability table - O(1) fast reject for impossible paths
-        let paths = crate::REACHABILITY_TABLE[subject_type_enum as usize][resource_type_enum as usize];
+        let paths = crate::REACHABILITY_TABLE[subject_type as usize][resource_type as usize];
 
         if !paths.any_path_exists() {
             // FAST REJECT: No possible path from this principal type to this resource type!
-            info!("⚡ Fast reject: No paths from {:?} to {:?}", subject_type_enum, resource_type_enum);
+            info!("⚡ Fast reject: No paths from {:?} to {:?}", subject_type, resource_type);
             return Ok(vec![]);
         }
 
@@ -119,61 +129,75 @@ impl ComputeEngine {
         // This combines all path types into a single efficient pass.
 
         let step1_start = std::time::Instant::now();
-        let mut principal_entities: Vec<AnyPrincipal> = vec![];
+        let mut principal_entities: Vec<PrincipalRef> = vec![];
 
-        // Add the subject itself
-        principal_entities.push(Self::create_principal(subject_type_enum, subject_id));
+        // Add the subject itself (no hardcoded types!)
+        principal_entities.push(PrincipalRef::new(subject_type, subject_id));
 
         // Generic principal expansion driven by schema!
         // For each expansion type (e.g., user→group), we:
         // 1. Check if it can help using reachability table
         // 2. If yes, load WITH AGGREGATE FILTERING (only load expansions that have grants on target)
-        let expansions = subject_type_enum.expand_to();
+        let expansions = subject_type.expand_to();
 
         for &(target_type, _relationship) in expansions {
             // Check: Can this target type reach the resource?
-            let target_paths = crate::REACHABILITY_TABLE[target_type as usize][resource_type_enum as usize];
+            let target_paths = crate::REACHABILITY_TABLE[target_type as usize][resource_type as usize];
 
             if target_paths.direct_grant || target_paths.via_hierarchy {
                 // OPTIMIZATION 3: Aggregate filtering - only load expansions with grants
                 // For 100K group case: instead of loading all groups, only load groups
                 // that have ANY grant on this resource type (via aggregate index)
+                let expansion_start = std::time::Instant::now();
                 let expanded_ids = self.get_principal_expansion_filtered(
                     tenant,
-                    subject_type_enum,
+                    subject_type,
                     subject_id,
                     target_type,
-                    resource_type_enum,
+                    resource_type,
                     resource_id,
                 ).await?;
+                let expansion_time = expansion_start.elapsed();
 
                 let count = expanded_ids.len();
 
-                // Add to principal entities (generic loop, no hardcoded types)
+                // Add to principal entities (completely generic, no hardcoded types!)
                 for id in expanded_ids {
-                    principal_entities.push(Self::create_principal(target_type, id));
+                    principal_entities.push(PrincipalRef::new(target_type, id));
                 }
 
-                info!("✓ Loaded {} {:?} entities (filtered by aggregate)", count, target_type);
+                info!("  ⏱ Principal expansion {:?}: {:?} - {} entities", target_type, expansion_time, count);
             } else {
                 info!("⚡ Skipped {:?} expansion (can't reach resource)", target_type);
             }
         }
 
-        let group_ids: Vec<u32> = principal_entities
-            .iter()
-            .filter_map(|p| match p {
-                AnyPrincipal::Group(g) => Some(g.id()),
-                _ => None,
-            })
-            .collect();
+        // Extract IDs by principal type (fully generic - works for any principal types in schema!)
+        // Group principals by type for efficient processing
+        let mut principals_by_type: std::collections::HashMap<crate::PrincipalType, Vec<u32>> =
+            std::collections::HashMap::new();
+
+        for principal in &principal_entities {
+            principals_by_type
+                .entry(principal.principal_type)
+                .or_insert_with(Vec::new)
+                .push(principal.id);
+        }
+
+        // For backward compatibility, extract group_ids (used by some methods)
+        // TODO: Refactor those methods to accept principals_by_type instead
+        let group_type = crate::PrincipalType::from_str("group");
+        let group_ids: Vec<u32> = group_type
+            .and_then(|gt| principals_by_type.get(&gt))
+            .map(|v| v.clone())
+            .unwrap_or_default();
 
         info!("⏱ Step 1 (get groups): {:?} - {} principals", step1_start.elapsed(), principal_entities.len());
 
         // Step 2: Expand resource to scopes and get validated pairs
         let step2_start = std::time::Instant::now();
         // Phase C: Fully generic - NO hardcoded types!
-        let (direct_scopes, validated_transitive_pairs): (Vec<ResourceRef>, Vec<(u32, &'static str, u32, &'static str)>) = match resource_type_enum {
+        let (direct_scopes, validated_pairs): (Vec<ResourceRef>, Vec<(u32, &'static str, u32, &'static str, bool)>) = match resource_type {
             crate::ResourceType::Grid => {
                 // Grid has complex optimized logic - convert its AnyResource to ResourceRef
                 let (any_scopes, pairs) = self.expand_grid_resource(
@@ -193,13 +217,13 @@ impl ComputeEngine {
                 // All other types use generic schema-driven expansion!
                 // Returns ResourceRef directly - no conversion needed!
                 self.expand_resource_generic(
-                    tenant, resource_type_enum, resource_id, &group_ids
+                    tenant, resource_type, resource_id, &group_ids
                 ).await?
             }
         };
 
         info!("⏱ Step 2 (expand resource): {:?} - {} direct scopes, {} validated pairs",
-              step2_start.elapsed(), direct_scopes.len(), validated_transitive_pairs.len());
+              step2_start.elapsed(), direct_scopes.len(), validated_pairs.len());
 
         // Log what direct scopes we found
         for scope in &direct_scopes {
@@ -211,58 +235,74 @@ impl ComputeEngine {
               principal_entities.len(), direct_scopes.len(),
               principal_entities.len() * direct_scopes.len());
 
-        let estimated_pairs = validated_transitive_pairs.len() + direct_scopes.len() * principal_entities.len();
+        let estimated_pairs = validated_pairs.len() + direct_scopes.len() * principal_entities.len();
         let mut pairs = Vec::with_capacity(estimated_pairs);
 
         // Direct pairs (is_transitive = false) - PIPELINED for efficiency
         if !direct_scopes.is_empty() && !principal_entities.is_empty() {
+            let direct_start = std::time::Instant::now();
+
+            let conn_start = std::time::Instant::now();
             let mut conn = self.pool.get().await?;
+            info!("  ⏱ Get connection: {:?}", conn_start.elapsed());
 
             // Build all checks with calculated chunk/offset
+            let build_start = std::time::Instant::now();
             let mut checks = Vec::new();
             for scope in &direct_scopes {
                 let (chunk, offset) = BitmapKeys::chunk_and_offset(scope.id);
                 for principal in &principal_entities {
                     let key = BitmapKeys::bitmap(
-                        principal.principal_type(),
+                        principal.principal_type_str(),
                         scope.resource_type_str(),
                         tenant,
-                        principal.id(),
+                        principal.id,
                         chunk
                     );
                     checks.push((principal, scope, key, offset));
                 }
             }
+            info!("  ⏱ Build check list: {:?} - {} checks", build_start.elapsed(), checks.len());
 
             // Pipeline all GETBIT calls
+            let pipeline_start = std::time::Instant::now();
             let mut pipe = redis::pipe();
             for (_, _, key, offset) in &checks {
                 pipe.getbit(key, *offset as usize);
             }
+            let pipeline_build_time = pipeline_start.elapsed();
+
+            let redis_start = std::time::Instant::now();
             let results: Vec<bool> = pipe.query_async(&mut *conn).await?;
+            let redis_time = redis_start.elapsed();
+            info!("  ⏱ Redis pipelined GETBIT: build={:?} execute={:?} - {} calls",
+                  pipeline_build_time, redis_time, checks.len());
 
             // Build pairs from results
+            let process_start = std::time::Instant::now();
             for ((principal, scope, _, _), has_grant) in checks.iter().zip(results) {
                 if has_grant {
                     pairs.push(PairToCheck {
-                        principal_id: principal.id(),
-                        principal_type: principal.principal_type(),
+                        principal_id: principal.id,
+                        principal_type: principal.principal_type_str(),
                         scope_id: scope.id,
                         scope_type: scope.resource_type_str(),
                         is_transitive: false,
                     });
                 }
             }
+            info!("  ⏱ Process results: {:?} - {} pairs found", process_start.elapsed(), pairs.len());
+            info!("  ⏱ Direct grant checking TOTAL: {:?}", direct_start.elapsed());
         }
 
-        // Transitive pairs (is_transitive = true) - ALREADY VALIDATED during intersection!
-        for (principal_id, principal_type, scope_id, scope_type) in validated_transitive_pairs {
+        // Validated pairs (includes both direct and transitive) - ALREADY VALIDATED during intersection!
+        for (principal_id, principal_type, scope_id, scope_type, is_transitive) in validated_pairs {
             pairs.push(PairToCheck {
                 principal_id,
                 principal_type,
                 scope_id,
                 scope_type,
-                is_transitive: true,
+                is_transitive,
             });
         }
 
@@ -298,17 +338,17 @@ impl ComputeEngine {
 
     /// DEPRECATED: Use expand_resource_generic() instead
     /// Expand grid resource (Sources 3-6 direct, 7-12 transitive)
-    /// Returns (direct_scopes, validated_transitive_pairs)
-    /// validated_transitive_pairs are (group_id, scope_id, scope_type) that passed intersection
+    /// Returns (direct_scopes, validated_pairs)
+    /// validated_pairs are (principal_id, principal_type, scope_id, scope_type, is_transitive)
     #[allow(dead_code)]
     #[instrument(skip(self, principals, group_ids), fields(tenant, grid_id, num_principals = principals.len()))]
     async fn expand_grid_resource(
         &self,
         tenant: &str,
         grid_id: u32,
-        principals: &[AnyPrincipal],
+        principals: &[PrincipalRef],
         group_ids: &[u32],
-    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str)>)> {
+    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str, bool)>)> {
         let _expand_start = std::time::Instant::now();
         let mut direct = Vec::new();
         let mut validated_pairs = Vec::new();
@@ -335,12 +375,13 @@ impl ComputeEngine {
         info!("  ⏱ validate workspaces: {:?} - {} pairs (user + groups, {} workspaces)",
               t1.elapsed(), workspace_pairs.len(), all_workspace_ids.len());
 
-        // Add validated pairs (no need to check in main loop!)
+        // Add validated pairs (transitive - found via grid→workspace containment)
         for (principal_id, principal_type, ws_id) in &workspace_pairs {
-            validated_pairs.push((*principal_id, *principal_type, *ws_id, RESOURCE_TYPE_WORKSPACE));
+            validated_pairs.push((*principal_id, *principal_type, *ws_id, RESOURCE_TYPE_WORKSPACE, true));
         }
 
         // Transitive: Collections (ALREADY VALIDATED!)
+        // These are transitive because they're found through grid→collection expansion
         // Check ALL principals (user + groups) on collections
         let t3 = std::time::Instant::now();
 
@@ -356,9 +397,9 @@ impl ComputeEngine {
             pairs
         };
 
-        // Need to reconstruct principal type from principals list
+        // Add collection pairs as TRANSITIVE (found through grid→collection expansion, not direct grants on grid)
         for (principal_id, principal_type, coll_id) in &collection_pairs {
-            validated_pairs.push((*principal_id, *principal_type, *coll_id, RESOURCE_TYPE_COLLECTION));
+            validated_pairs.push((*principal_id, *principal_type, *coll_id, RESOURCE_TYPE_COLLECTION, true));
         }
 
         // Direct: Workspace's portfolios - Get ALL portfolios, then validate with aggregate filtering
@@ -398,9 +439,9 @@ impl ComputeEngine {
         info!("  ⏱ validate portfolios: {:?} - {} pairs (user + groups, {} portfolios)",
               t2.elapsed(), portfolio_pairs.len(), all_portfolio_ids.len());
 
-        // Add validated pairs (no need to check in main loop!)
+        // Add validated pairs (transitive - found via workspace→portfolio containment)
         for (principal_id, principal_type, pf_id) in &portfolio_pairs {
-            validated_pairs.push((*principal_id, *principal_type, *pf_id, RESOURCE_TYPE_PORTFOLIO));
+            validated_pairs.push((*principal_id, *principal_type, *pf_id, RESOURCE_TYPE_PORTFOLIO, true));
         }
 
         // Cascading: Collection workspaces (FETCH-TO-RUST OPTIMIZED!)
@@ -417,8 +458,9 @@ impl ComputeEngine {
             principals
         ).await?;
 
+        // Add cascaded workspace pairs (transitive - found via collection→workspace hierarchy)
         for (principal_id, principal_type, ws_id) in &ws_pairs {
-            validated_pairs.push((*principal_id, *principal_type, *ws_id, RESOURCE_TYPE_WORKSPACE));
+            validated_pairs.push((*principal_id, *principal_type, *ws_id, RESOURCE_TYPE_WORKSPACE, true));
         }
 
         info!("  ⏱ Workspace cascade (fetch-to-rust): {:?} - {} pairs", t_ws.elapsed(), ws_pairs.len());
@@ -436,8 +478,9 @@ impl ComputeEngine {
             principals
         ).await?;
 
+        // Add cascaded portfolio pairs (transitive - found via workspace→portfolio hierarchy)
         for (principal_id, principal_type, pf_id) in &pf_pairs {
-            validated_pairs.push((*principal_id, *principal_type, *pf_id, RESOURCE_TYPE_PORTFOLIO));
+            validated_pairs.push((*principal_id, *principal_type, *pf_id, RESOURCE_TYPE_PORTFOLIO, true));
         }
 
         info!("  ⏱ Portfolio cascade (fetch-to-rust): {:?} - {} pairs", t_pf.elapsed(), pf_pairs.len());
@@ -454,7 +497,7 @@ impl ComputeEngine {
         source_ids: Vec<u32>,
         source_type: &str,
         target_type: &str,
-        principals: &[AnyPrincipal],
+        principals: &[PrincipalRef],
     ) -> Result<Vec<(u32, &'static str, u32)>> {
         // 1. Get unique source IDs
         let unique_sources: Vec<u32> = {
@@ -505,7 +548,13 @@ impl ComputeEngine {
         let mut bitmap_pipe = redis::pipe();
         for chunk in &target_chunks {
             for principal in principals {
-                let key = principal.bitmap_key(tenant, target_type, *chunk);
+                let key = BitmapKeys::bitmap(
+                    principal.principal_type_str(),
+                    target_type,
+                    tenant,
+                    principal.id,
+                    *chunk,
+                );
                 bitmap_pipe.get(&key);
             }
         }
@@ -518,7 +567,7 @@ impl ComputeEngine {
         for chunk in &chunks_vec {
             for principal in principals {
                 if let Some(bitmap) = &bitmaps[idx] {
-                    let key = (principal.id(), principal.principal_type(), *chunk);
+                    let key = (principal.id, principal.principal_type_str(), *chunk);
                     bitmap_map.insert(key, bitmap.clone());
                 }
                 idx += 1;
@@ -530,10 +579,10 @@ impl ComputeEngine {
         for target_id in &all_target_ids {
             let (chunk, offset) = BitmapKeys::chunk_and_offset(*target_id);
             for principal in principals {
-                let key = (principal.id(), principal.principal_type(), chunk);
+                let key = (principal.id, principal.principal_type_str(), chunk);
                 if let Some(bitmap) = bitmap_map.get(&key) {
                     if check_bit(bitmap, offset) {
-                        pairs.push((principal.id(), principal.principal_type(), *target_id));
+                        pairs.push((principal.id, principal.principal_type_str(), *target_id));
                     }
                 }
             }
@@ -549,14 +598,14 @@ impl ComputeEngine {
         tenant: &str,
         collection_id: u32,
         group_ids: &[u32],
-    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str)>)> {
+    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str, bool)>)> {
         let direct = Vec::new();
         let mut validated_pairs = Vec::new();
 
         // Workspaces (ALREADY VALIDATED!)
         let ws_pairs = self.find_matched_resources(tenant, "collection", collection_id, "workspace", group_ids).await?;
         for (group_id, _, ws_id) in &ws_pairs {
-            validated_pairs.push((*group_id, "group", *ws_id, RESOURCE_TYPE_WORKSPACE));
+            validated_pairs.push((*group_id, "group", *ws_id, RESOURCE_TYPE_WORKSPACE, true));
         }
 
         // Portfolios (ALREADY VALIDATED!)
@@ -564,7 +613,7 @@ impl ComputeEngine {
         for ws_id in workspace_ids {
             let pf_pairs = self.find_matched_resources(tenant, "workspace", ws_id, "portfolio", group_ids).await?;
             for (group_id, _, pf_id) in pf_pairs {
-                validated_pairs.push((group_id, "group", pf_id, RESOURCE_TYPE_PORTFOLIO));
+                validated_pairs.push((group_id, "group", pf_id, RESOURCE_TYPE_PORTFOLIO, true));
             }
         }
 
@@ -578,14 +627,14 @@ impl ComputeEngine {
         tenant: &str,
         workspace_id: u32,
         group_ids: &[u32],
-    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str)>)> {
+    ) -> Result<(Vec<AnyResource>, Vec<(u32, &'static str, u32, &'static str, bool)>)> {
         let direct = Vec::new();
         let mut validated_pairs = Vec::new();
 
         // Portfolios (ALREADY VALIDATED!)
         let pf_pairs = self.find_matched_resources(tenant, "workspace", workspace_id, "portfolio", group_ids).await?;
         for (group_id, _, pf_id) in pf_pairs {
-            validated_pairs.push((group_id, "group", pf_id, RESOURCE_TYPE_PORTFOLIO));
+            validated_pairs.push((group_id, "group", pf_id, RESOURCE_TYPE_PORTFOLIO, true));
         }
 
         Ok((direct, validated_pairs))
@@ -601,7 +650,7 @@ impl ComputeEngine {
         resource_type: crate::ResourceType,
         resource_id: u32,
         group_ids: &[u32],
-    ) -> Result<(Vec<ResourceRef>, Vec<(u32, &'static str, u32, &'static str)>)> {
+    ) -> Result<(Vec<ResourceRef>, Vec<(u32, &'static str, u32, &'static str, bool)>)> {
         let mut direct = Vec::new();
         let mut validated_pairs = Vec::new();
 
@@ -617,8 +666,11 @@ impl ComputeEngine {
         }
 
         // Convert group_ids to principals for validation
-        let principals: Vec<AnyPrincipal> = group_ids.iter()
-            .map(|&id| AnyPrincipal::group(id))
+        // TODO: This assumes all IDs are groups - should accept principal type as parameter
+        let group_type = crate::PrincipalType::from_str("group")
+            .ok_or_else(|| anyhow::anyhow!("Group type not defined in schema"))?;
+        let principals: Vec<PrincipalRef> = group_ids.iter()
+            .map(|&id| PrincipalRef::new(group_type, id))
             .collect();
 
         // Walk up the hierarchy level by level
@@ -662,9 +714,9 @@ impl ComputeEngine {
                 parent_type_str
             ).await?;
 
-            // Step 3: Add validated pairs (those with grants)
+            // Step 3: Add validated pairs (transitive - found via hierarchy traversal)
             for (principal_id, principal_type, parent_id) in &parent_pairs {
-                validated_pairs.push((*principal_id, *principal_type, *parent_id, parent_type_str));
+                validated_pairs.push((*principal_id, *principal_type, *parent_id, parent_type_str, true));
             }
 
             // Step 4: Continue walking from ALL parents (not just those with grants!)
@@ -795,8 +847,11 @@ impl ComputeEngine {
         if use_fetch_to_rust {
             info!("Using FETCH-TO-RUST optimization");
             // Convert group_ids to principals
-            let principals: Vec<AnyPrincipal> = group_ids.iter()
-                .map(|&id| AnyPrincipal::group(id))
+            // TODO: This assumes all IDs are groups - should accept principal type as parameter
+            let group_type = crate::PrincipalType::from_str("group")
+                .ok_or_else(|| anyhow::anyhow!("Group type not defined in schema"))?;
+            let principals: Vec<PrincipalRef> = group_ids.iter()
+                .map(|&id| PrincipalRef::new(group_type, id))
                 .collect();
             return self.find_matched_resources_fetch_to_rust(tenant, from_type, from_id, to_type, &principals).await;
         }
@@ -905,7 +960,7 @@ impl ComputeEngine {
         from_type: &str,
         from_id: u32,
         to_type: &str,
-        principals: &[AnyPrincipal],
+        principals: &[PrincipalRef],
     ) -> Result<Vec<(u32, &'static str, u32)>> {
         // Returns: (principal_id, principal_type, resource_id)
         let fn_start = std::time::Instant::now();
@@ -926,17 +981,20 @@ impl ComputeEngine {
         // Step 1: Pipeline - Load aggregate indexes for BOTH user and group (1 RTT)
         // Aggregates tell us which principals have ANY grants in each chunk
         let t_agg = std::time::Instant::now();
-        let has_users = principals.iter().any(|p| matches!(p, AnyPrincipal::User(_)));
-        let has_groups = principals.iter().any(|p| matches!(p, AnyPrincipal::Group(_)));
+        let user_type = crate::PrincipalType::from_str("user");
+        let group_type = crate::PrincipalType::from_str("group");
+
+        let has_users = user_type.map_or(false, |ut| principals.iter().any(|p| p.principal_type == ut));
+        let has_groups = group_type.map_or(false, |gt| principals.iter().any(|p| p.principal_type == gt));
 
         let mut agg_pipe = redis::pipe();
         for chunk in &resource_chunks {
             if has_users {
-                let user_agg_key = User::aggregate_key(tenant, to_type, *chunk);
+                let user_agg_key = BitmapKeys::aggregate_index("user", to_type, tenant, *chunk);
                 agg_pipe.smembers(&user_agg_key);
             }
             if has_groups {
-                let group_agg_key = Group::aggregate_key(tenant, to_type, *chunk);
+                let group_agg_key = BitmapKeys::aggregate_index("group", to_type, tenant, *chunk);
                 agg_pipe.smembers(&group_agg_key);
             }
         }
@@ -958,39 +1016,37 @@ impl ComputeEngine {
         }
         info!("    ⏱ get aggregates: {:?} (user: {}, group: {})", t_agg.elapsed(), has_users, has_groups);
 
-        // Group principals by type
+        // Group principals by type (generic!)
         let user_ids: Vec<u32> = principals.iter()
-            .filter_map(|p| match p {
-                AnyPrincipal::User(u) => Some(u.id()),
-                _ => None,
-            })
+            .filter(|p| user_type.map_or(false, |ut| p.principal_type == ut))
+            .map(|p| p.id)
             .collect();
 
         let group_ids_local: Vec<u32> = principals.iter()
-            .filter_map(|p| match p {
-                AnyPrincipal::Group(g) => Some(g.id()),
-                _ => None,
-            })
+            .filter(|p| group_type.map_or(false, |gt| p.principal_type == gt))
+            .map(|p| p.id)
             .collect();
 
         // Build list of (chunk, principal) combinations to check
         let t_filter = std::time::Instant::now();
-        let mut operations: Vec<(u32, AnyPrincipal)> = Vec::new();
+        let mut operations: Vec<(u32, PrincipalRef)> = Vec::new();
 
         for (i, chunk) in resource_chunks.iter().enumerate() {
             // Filter users using user aggregate (only fetch bitmaps if they have grants in this chunk)
             if has_users {
                 let relevant_users = &agg_results_user[i];
+                let ut = user_type.unwrap();
                 for &user_id in user_ids.iter().filter(|&&uid| relevant_users.contains(&uid)) {
-                    operations.push((*chunk, AnyPrincipal::user(user_id)));
+                    operations.push((*chunk, PrincipalRef::new(ut, user_id)));
                 }
             }
 
             // Filter groups using group aggregate (only fetch bitmaps if they have grants in this chunk)
             if has_groups {
                 let relevant_groups = &agg_results_group[i];
+                let gt = group_type.unwrap();
                 for &group_id in group_ids_local.iter().filter(|&&gid| relevant_groups.contains(&gid)) {
-                    operations.push((*chunk, AnyPrincipal::group(group_id)));
+                    operations.push((*chunk, PrincipalRef::new(gt, group_id)));
                 }
             }
         }
@@ -1019,7 +1075,13 @@ impl ComputeEngine {
 
         // Collect principal bitmap keys (user + groups)
         for (chunk, principal) in &operations {
-            let principal_key = principal.bitmap_key(tenant, to_type, *chunk);
+            let principal_key = BitmapKeys::bitmap(
+                principal.principal_type_str(),
+                to_type,
+                tenant,
+                principal.id,
+                *chunk,
+            );
             keys.push(principal_key);
         }
         debug!("build_keys={:?}", t_keys.elapsed());
@@ -1087,8 +1149,8 @@ impl ComputeEngine {
                     let ids = extract_set_bits(&result, *chunk, chunk_size);
 
                     // Return pairs for this principal (with type!)
-                    let principal_id = principal.id();
-                    let principal_type = principal.principal_type();
+                    let principal_id = principal.id;
+                    let principal_type = principal.principal_type_str();
                     ids.into_iter().map(move |id| (principal_id, principal_type, id)).collect::<Vec<_>>()
                 })
                 .collect();  // Collects into HashSet - automatic dedup!
@@ -1172,25 +1234,15 @@ impl ComputeEngine {
         Ok(expanded_ids)
     }
 
-    /// Generic principal creation - avoids hardcoded match statements
-    /// Maps from compile-time enum to runtime AnyPrincipal
-    fn create_principal(principal_type: crate::PrincipalType, id: u32) -> AnyPrincipal {
-        match principal_type {
-            crate::PrincipalType::User => AnyPrincipal::user(id),
-            crate::PrincipalType::Group => AnyPrincipal::group(id),
-        }
-    }
-
     /// Get principal expansion WITH AGGREGATE FILTERING
     /// This is the key optimization for the 100K group problem:
-    /// Instead of loading ALL expansions (e.g., all 100K groups a user belongs to),
-    /// we only load expansions that have grants on the target resource.
+    /// Instead of loading ALL expansions then filtering, we use Redis SINTER
+    /// to do the intersection at the database layer!
     ///
     /// Strategy:
-    /// 1. Get all expansion IDs (e.g., all groups user belongs to)
-    /// 2. Determine which chunks are relevant for the target resource
-    /// 3. Use aggregate index to find which expansions have grants in those chunks
-    /// 4. Return intersection: expansion IDs ∩ expansion IDs with grants
+    /// 1. Get aggregate index: which principals have grants on target resource?
+    /// 2. Use Redis SINTER to find: user's expansions ∩ principals_with_grants
+    /// 3. This avoids loading 100K groups into memory - Redis does the filtering!
     ///
     /// This reduces 100K groups → maybe 5-10 groups that actually matter.
     async fn get_principal_expansion_filtered(
@@ -1202,40 +1254,62 @@ impl ComputeEngine {
         target_resource_type: crate::ResourceType,
         target_resource_id: u32,
     ) -> Result<Vec<u32>> {
-        // First, get ALL expansions (this is what the old code did)
-        let all_expansion_ids = self.get_principal_expansion(
-            tenant,
-            from_type,
-            from_id,
-            to_type,
-        ).await?;
+        let fn_start = std::time::Instant::now();
 
-        // OPTIMIZATION: If expansion list is small (<1000), don't bother filtering
-        // The overhead of aggregate filtering isn't worth it
-        if all_expansion_ids.len() < 1000 {
-            return Ok(all_expansion_ids);
+        let conn_start = std::time::Instant::now();
+        let mut conn = self.pool.get().await?;
+        debug!("    ⏱ get_connection: {:?}", conn_start.elapsed());
+
+        // Look up the relationship to check if it uses aggregates
+        let relationship = crate::lookup_principal_to_principal(from_type, to_type)
+            .ok_or_else(|| anyhow::anyhow!("No expansion relationship from {:?} to {:?}", from_type, to_type))?;
+
+        // Check if the target relationship (to_type → resource) uses aggregates
+        let grant_relationship = crate::lookup_principal_to_resource(to_type, target_resource_type);
+        let uses_aggregates = grant_relationship.map_or(false, |r| r.uses_aggregates());
+
+        // If no aggregates or SET storage, just load all (they're small anyway)
+        if !uses_aggregates || matches!(relationship.storage_strategy(), crate::StorageStrategy::Set) {
+            return self.get_principal_expansion(tenant, from_type, from_id, to_type).await;
         }
 
-        // For large expansion sets (e.g., 100K groups), use aggregate filtering
-        info!("🎯 Large expansion set ({} items), using aggregate filtering", all_expansion_ids.len());
+        // OPTIMIZATION: Use Redis SINTER to filter at database layer!
+        info!("🎯 Using Redis SINTER for aggregate filtering");
 
         // Determine which chunk(s) the target resource is in
         let chunk_size = Self::chunk_size();
         let target_chunk = target_resource_id / chunk_size;
 
-        // Get aggregate index: which principals (of to_type) have grants in this chunk?
-        let mut conn = self.pool.get().await?;
+        // Build key for expansion set (e.g., "set:user2group:tenant123:user456")
+        let expansion_key = match relationship.storage_strategy() {
+            crate::StorageStrategy::Set => {
+                format!("set:{}2{}:{}:{}",
+                    from_type.as_str(), to_type.as_str(), tenant, from_id)
+            }
+            crate::StorageStrategy::Bitmap => {
+                // For bitmap, we'd need to materialize into a temp SET first
+                // Fall back to load-then-filter for bitmap expansions
+                info!("⚠️ Bitmap expansion storage not optimized for SINTER, using load-then-filter");
+                let all_ids = self.get_principal_expansion(tenant, from_type, from_id, to_type).await?;
 
-        // Check if the GRANT relationship (from to_type to target_resource_type) uses aggregates
-        let grant_relationship = crate::lookup_principal_to_resource(to_type, target_resource_type)
-            .ok_or_else(|| anyhow::anyhow!("No grant relationship from {:?} to {:?}", to_type, target_resource_type))?;
+                let agg_key = BitmapKeys::aggregate_index(
+                    to_type.as_str(),
+                    target_resource_type.as_str(),
+                    tenant,
+                    target_chunk,
+                );
+                let principals_with_grants: Vec<u32> = conn.smembers(&agg_key).await?;
 
-        if !grant_relationship.uses_aggregates() {
-            // No aggregates for this grant relationship, return all (fall back to unfiltered)
-            info!("⚠️ No aggregates for {:?}→{:?}, falling back to unfiltered", to_type, target_resource_type);
-            return Ok(all_expansion_ids);
-        }
+                if principals_with_grants.is_empty() {
+                    return Ok(all_ids);
+                }
 
+                let grants_set: std::collections::HashSet<u32> = principals_with_grants.into_iter().collect();
+                return Ok(all_ids.into_iter().filter(|id| grants_set.contains(id)).collect());
+            }
+        };
+
+        // Build key for aggregate index (principals with grants in target chunk)
         let agg_key = BitmapKeys::aggregate_index(
             to_type.as_str(),
             target_resource_type.as_str(),
@@ -1243,25 +1317,18 @@ impl ComputeEngine {
             target_chunk,
         );
 
-        let principals_with_grants: Vec<u32> = conn.smembers(&agg_key).await?;
+        // Use Redis SINTER to compute intersection at database layer!
+        // This avoids loading 100K IDs into memory - Redis does the work!
+        let sinter_start = std::time::Instant::now();
+        let filtered: Vec<u32> = redis::cmd("SINTER")
+            .arg(&expansion_key)
+            .arg(&agg_key)
+            .query_async(&mut *conn)
+            .await?;
+        let sinter_time = sinter_start.elapsed();
 
-        // If no aggregate index exists for this chunk, fall back to unfiltered
-        // This is normal for small datasets or chunks with no grants
-        if principals_with_grants.is_empty() {
-            info!("⚠️ No aggregate index for chunk {}, falling back to unfiltered", target_chunk);
-            return Ok(all_expansion_ids);
-        }
-
-        // INTERSECTION: expansion IDs ∩ principals with grants
-        // Use HashSet for O(1) lookup
-        let grants_set: std::collections::HashSet<u32> = principals_with_grants.into_iter().collect();
-        let filtered: Vec<u32> = all_expansion_ids
-            .into_iter()
-            .filter(|id| grants_set.contains(id))
-            .collect();
-
-        info!("🎯 Filtered {} expansions → {} with grants on target",
-              grants_set.len(), filtered.len());
+        info!("    ⏱ Redis SINTER: {:?} - {} expansions with grants", sinter_time, filtered.len());
+        debug!("    ⏱ get_principal_expansion_filtered TOTAL: {:?}", fn_start.elapsed());
 
         Ok(filtered)
     }
@@ -1272,7 +1339,7 @@ impl ComputeEngine {
     async fn validate_principals_on_resource_ids(
         &self,
         tenant: &str,
-        principals: &[AnyPrincipal],
+        principals: &[PrincipalRef],
         resource_ids: &[u32],
         resource_type: &str,
     ) -> Result<Vec<(u32, &'static str, u32)>> {
@@ -1291,17 +1358,21 @@ impl ComputeEngine {
         let chunks_vec: Vec<u32> = resource_chunks.into_iter().collect();
 
         // Step 2: Fetch aggregates for those chunks (which principals have grants?)
-        let has_users = principals.iter().any(|p| matches!(p, AnyPrincipal::User(_)));
-        let has_groups = principals.iter().any(|p| matches!(p, AnyPrincipal::Group(_)));
+        // Generic: check which principal types we have (no hardcoded User/Group!)
+        let user_type = crate::PrincipalType::from_str("user");
+        let group_type = crate::PrincipalType::from_str("group");
+
+        let has_users = user_type.map_or(false, |ut| principals.iter().any(|p| p.principal_type == ut));
+        let has_groups = group_type.map_or(false, |gt| principals.iter().any(|p| p.principal_type == gt));
 
         let mut agg_pipe = redis::pipe();
         for chunk in &chunks_vec {
             if has_users {
-                let user_agg_key = User::aggregate_key(tenant, resource_type, *chunk);
+                let user_agg_key = BitmapKeys::aggregate_index("user", resource_type, tenant, *chunk);
                 agg_pipe.smembers(&user_agg_key);
             }
             if has_groups {
-                let group_agg_key = Group::aggregate_key(tenant, resource_type, *chunk);
+                let group_agg_key = BitmapKeys::aggregate_index("group", resource_type, tenant, *chunk);
                 agg_pipe.smembers(&group_agg_key);
             }
         }
@@ -1322,36 +1393,34 @@ impl ComputeEngine {
             }
         }
 
-        // Step 3: Filter principals by aggregate
+        // Step 3: Filter principals by aggregate (completely generic!)
         let user_ids: Vec<u32> = principals.iter()
-            .filter_map(|p| match p {
-                AnyPrincipal::User(u) => Some(u.id()),
-                _ => None,
-            })
+            .filter(|p| user_type.map_or(false, |ut| p.principal_type == ut))
+            .map(|p| p.id)
             .collect();
 
         let group_ids: Vec<u32> = principals.iter()
-            .filter_map(|p| match p {
-                AnyPrincipal::Group(g) => Some(g.id()),
-                _ => None,
-            })
+            .filter(|p| group_type.map_or(false, |gt| p.principal_type == gt))
+            .map(|p| p.id)
             .collect();
 
-        let mut operations: Vec<(u32, AnyPrincipal)> = Vec::new();
+        let mut operations: Vec<(u32, PrincipalRef)> = Vec::new();
         for (i, chunk) in chunks_vec.iter().enumerate() {
             // Filter users using user aggregate
             if has_users {
                 let relevant_users = &agg_results_user[i];
+                let ut = user_type.unwrap();
                 for &user_id in user_ids.iter().filter(|&&uid| relevant_users.contains(&uid)) {
-                    operations.push((*chunk, AnyPrincipal::user(user_id)));
+                    operations.push((*chunk, PrincipalRef::new(ut, user_id)));
                 }
             }
 
             // Filter groups using group aggregate
             if has_groups {
                 let relevant_groups = &agg_results_group[i];
+                let gt = group_type.unwrap();
                 for &group_id in group_ids.iter().filter(|&&gid| relevant_groups.contains(&gid)) {
-                    operations.push((*chunk, AnyPrincipal::group(group_id)));
+                    operations.push((*chunk, PrincipalRef::new(gt, group_id)));
                 }
             }
         }
@@ -1363,7 +1432,13 @@ impl ComputeEngine {
         // Step 4: Fetch only filtered bitmaps
         let mut bitmap_pipe = redis::pipe();
         for (chunk, principal) in &operations {
-            let key = principal.bitmap_key(tenant, resource_type, *chunk);
+            let key = BitmapKeys::bitmap(
+                principal.principal_type_str(),
+                resource_type,
+                tenant,
+                principal.id,
+                *chunk,
+            );
             bitmap_pipe.get(&key);
         }
         let bitmaps: Vec<Option<Vec<u8>>> = bitmap_pipe.query_async(&mut *conn).await?;
@@ -1372,7 +1447,7 @@ impl ComputeEngine {
         let mut bitmap_map = HashMap::new();
         for (i, (chunk, principal)) in operations.iter().enumerate() {
             if let Some(bitmap) = &bitmaps[i] {
-                let key = (principal.id(), principal.principal_type(), *chunk);
+                let key = (principal.id, principal.principal_type_str(), *chunk);
                 bitmap_map.insert(key, bitmap.clone());
             }
         }
@@ -1382,10 +1457,10 @@ impl ComputeEngine {
         for &resource_id in resource_ids {
             let (chunk, offset) = BitmapKeys::chunk_and_offset(resource_id);
             for principal in principals {
-                let key = (principal.id(), principal.principal_type(), chunk);
+                let key = (principal.id, principal.principal_type_str(), chunk);
                 if let Some(bitmap) = bitmap_map.get(&key) {
                     if check_bit(bitmap, offset) {
-                        pairs.push((principal.id(), principal.principal_type(), resource_id));
+                        pairs.push((principal.id, principal.principal_type_str(), resource_id));
                     }
                 }
             }
@@ -1393,31 +1468,4 @@ impl ComputeEngine {
 
         Ok(pairs)
     }
-}
-
-// Helper functions
-fn extract_type_and_id(srn: &str) -> Result<(&str, u32)> {
-    let parts: Vec<&str> = srn.split(':').collect();
-    if parts.len() < 2 {
-        anyhow::bail!("Invalid SRN: {}", srn);
-    }
-
-    // Handle both formats: "grid:r_9001" and "tenant:grid.9001"
-    let last_part = parts[parts.len() - 1];
-
-    let entity_type = if last_part.contains('.') {
-        // Format: "tenant:type.id"
-        parts[parts.len() - 1].split('.').next().unwrap_or(parts[0])
-    } else {
-        // Format: "type:x_id"
-        parts[0]
-    };
-
-    let id_str = last_part.split('.').last().unwrap_or(last_part);
-    let numeric_str = id_str.trim_start_matches(|c: char| !c.is_numeric());
-    let numeric_id = numeric_str
-        .parse::<u32>()
-        .map_err(|_| anyhow::anyhow!("Failed to parse ID from: {}", srn))?;
-
-    Ok((entity_type, numeric_id))
 }

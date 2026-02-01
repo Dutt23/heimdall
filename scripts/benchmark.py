@@ -53,7 +53,7 @@ def load_data(name, relationships):
     start = time.time()
     failed = 0
     errors = []
-    BATCH_SIZE = 1000  # Process 1000 relationships per batch
+    BATCH_SIZE = 5000  # Process 5000 relationships per batch
 
     # Split into batches
     for batch_start in range(0, len(relationships), BATCH_SIZE):
@@ -156,10 +156,13 @@ def run_query(name, query, user_groups=None):
         print(f"✗ Exception after {elapsed:.1f}s: {e}")
         return {"success": False, "error": str(e), "time_ms": elapsed * 1000}
 
-def benchmark_small():
+def benchmark_small(skip_query=False):
     """Small dataset: 10 groups, 100 collections"""
     print(f"\n{'#'*60}")
-    print("BENCHMARK 1: SMALL SCALE")
+    if skip_query:
+        print("LOADING SMALL DATASET (no query)")
+    else:
+        print("BENCHMARK 1: SMALL SCALE")
     print("10 groups, 100 collections")
     print(f"{'#'*60}")
 
@@ -246,24 +249,33 @@ def benchmark_small():
 
     load_time = load_data("small", relationships)
 
+    if skip_query:
+        print(f"\n✅ Small dataset loaded in {load_time:.2f}s (query skipped)")
+        return {"load_time": load_time, "query": None, "scale": "small"}
+
     user_groups = list(range(1, NUM_GROUPS + 1))
 
     result = run_query(
         f"user:u_{USER_ID} accessing grid:r_{GRID_ID}",
         {
             "tenant_id": TENANT,
-            "subject_srn": f"user:u_{USER_ID}",
-            "resource_srn": f"grid:r_{GRID_ID}"
+            "subject_type": "user",
+            "subject_id": USER_ID,
+            "resource_type": "grid",
+            "resource_id": GRID_ID
         },
         user_groups=user_groups
     )
 
     return {"load_time": load_time, "query": result, "scale": "small"}
 
-def benchmark_medium():
+def benchmark_medium(skip_query=False):
     """Medium dataset: 100 groups, 1000 collections"""
     print(f"\n{'#'*60}")
-    print("BENCHMARK 2: MEDIUM SCALE")
+    if skip_query:
+        print("LOADING MEDIUM DATASET (no query)")
+    else:
+        print("BENCHMARK 2: MEDIUM SCALE")
     print("100 groups, 1000 collections")
     print(f"{'#'*60}")
 
@@ -356,24 +368,33 @@ def benchmark_medium():
 
     load_time = load_data("medium", relationships)
 
+    if skip_query:
+        print(f"\n✅ Medium dataset loaded in {load_time:.2f}s (query skipped)")
+        return {"load_time": load_time, "query": None, "scale": "medium"}
+
     user_groups = list(range(1, NUM_GROUPS + 1))
 
     result = run_query(
         f"user:u_{USER_ID} accessing grid:r_{GRID_ID}",
         {
             "tenant_id": TENANT,
-            "subject_srn": f"user:u_{USER_ID}",
-            "resource_srn": f"grid:r_{GRID_ID}"
+            "subject_type": "user",
+            "subject_id": USER_ID,
+            "resource_type": "grid",
+            "resource_id": GRID_ID
         },
         user_groups=user_groups
     )
 
     return {"load_time": load_time, "query": result, "scale": "medium"}
 
-def benchmark_large():
+def benchmark_large(skip_query=False):
     """Large dataset: 500 groups, 5000 collections"""
     print(f"\n{'#'*60}")
-    print("BENCHMARK 3: LARGE SCALE")
+    if skip_query:
+        print("LOADING LARGE DATASET (no query)")
+    else:
+        print("BENCHMARK 3: LARGE SCALE")
     print("500 groups, 5000 collections")
     print(f"{'#'*60}")
 
@@ -466,12 +487,19 @@ def benchmark_large():
 
     load_time = load_data("large", relationships)
 
+    if skip_query:
+        # For wrk tests - just load data, don't run query
+        print(f"\n✅ Large dataset loaded in {load_time:.2f}s (query skipped)")
+        return {"load_time": load_time, "query": None, "scale": "large"}
+
     result = run_query(
         f"user:u_{USER_ID} accessing grid:r_{GRID_ID}",
         {
             "tenant_id": TENANT,
-            "subject_srn": f"user:u_{USER_ID}",
-            "resource_srn": f"grid:r_{GRID_ID}"
+            "subject_type": "user",
+            "subject_id": USER_ID,
+            "resource_type": "grid",
+            "resource_id": GRID_ID
         },
         user_groups=user_groups
     )

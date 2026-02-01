@@ -15,7 +15,7 @@ def run_locust_test(dataset_name, test_class, users, spawn_rate, duration):
     cmd = [
         "python3", "-m", "locust",
         "-f", "scripts/locustfile.py",
-        "--host", "http://localhost:5001",
+        "--host", "http://localhost:5002",
         test_class,
         "--users", str(users),
         "--spawn-rate", str(spawn_rate),

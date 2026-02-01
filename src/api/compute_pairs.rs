@@ -8,8 +8,10 @@ use tracing::info;
 #[derive(Debug, Deserialize)]
 pub struct ComputePairsRequest {
     pub tenant_id: String,
-    pub subject_srn: String,
-    pub resource_srn: String,
+    pub subject_type: String,
+    pub subject_id: u32,
+    pub resource_type: String,
+    pub resource_id: u32,
     pub format: Option<ResponseFormat>,
 }
 
@@ -55,8 +57,9 @@ pub async fn compute_pairs(
         ResponseFormat::Msgpack => "MessagePack",
     };
 
-    // Build cache key: tenant:subject:resource:format
-    let cache_key = format!("{}:{}:{}:{}", req.tenant_id, req.subject_srn, req.resource_srn, format_str);
+    // Build cache key: tenant:subject_type:subject_id:resource_type:resource_id:format
+    let cache_key = format!("{}:{}:{}:{}:{}:{}",
+        req.tenant_id, req.subject_type, req.subject_id, req.resource_type, req.resource_id, format_str);
 
     // Check if cached (for logging)
     let was_cached = state.response_cache.get(&cache_key).await.is_some();
@@ -64,12 +67,19 @@ pub async fn compute_pairs(
     // Use try_get_with for automatic request coalescing
     let bytes_arc = state.response_cache
         .try_get_with(cache_key, async {
-            info!("Response cache MISS ({}): {} on {}", format_str, req.subject_srn, req.resource_srn);
+            info!("Response cache MISS ({}): {}:{} on {}:{}",
+                format_str, req.subject_type, req.subject_id, req.resource_type, req.resource_id);
 
-            // Compute pairs
+            // Convert string types to enums (simple validation)
+            let subject_type = crate::cache::type_conversion::parse_principal_type(&req.subject_type)
+                .ok_or_else(|| anyhow::anyhow!("Unknown principal type: {}", req.subject_type))?;
+            let resource_type = crate::cache::type_conversion::parse_resource_type(&req.resource_type)
+                .ok_or_else(|| anyhow::anyhow!("Unknown resource type: {}", req.resource_type))?;
+
+            // Compute pairs - clean API with just types and IDs!
             let pairs = state
                 .compute_engine
-                .compute_pairs(&req.tenant_id, &req.subject_srn, &req.resource_srn)
+                .compute_pairs(&req.tenant_id, subject_type, req.subject_id, resource_type, req.resource_id)
                 .await
                 .map_err(|e| anyhow::anyhow!("Compute failed: {}", e))?;
 

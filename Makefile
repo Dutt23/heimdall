@@ -141,7 +141,7 @@ benchmark-single: ## Run single request benchmark on current dataset
 	@echo "Running single request benchmark (5 runs)..."
 	@python3 -c "\
 import requests, time; \
-[print(f'Run {i}: {(lambda: (time.time(), requests.post(\"http://localhost:5002/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_srn\": \"user:u_742\", \"resource_srn\": \"grid:r_9001\"})))()[1].elapsed.total_seconds() * 1000:.2f}ms - {(lambda r: len(r.json()[\"pairs\"]))(requests.post(\"http://localhost:5002/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_srn\": \"user:u_742\", \"resource_srn\": \"grid:r_9001\"})):,} pairs') or time.sleep(0.1) for i in range(1, 6)]"
+[print(f'Run {i}: {(lambda: (time.time(), requests.post(\"http://localhost:5002/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_type\": \"user\", \"subject_id\": 742, \"resource_type\": \"grid\", \"resource_id\": 9001})))()[1].elapsed.total_seconds() * 1000:.2f}ms - {(lambda r: len(r.json()[\"pairs\"]))(requests.post(\"http://localhost:5002/compute-pairs\", json={\"tenant_id\": \"123\", \"subject_type\": \"user\", \"subject_id\": 742, \"resource_type\": \"grid\", \"resource_id\": 9001})):,} pairs') or time.sleep(0.1) for i in range(1, 6)]"
 
 # Load testing
 locust-small: load-small ## Run Locust test on small dataset
@@ -190,7 +190,7 @@ verify: ## Quick verification (health check + single query)
 	@echo "\nRunning test query..."
 	@python3 -c "\
 import requests; \
-resp = requests.post('http://localhost:5002/compute-pairs', json={'tenant_id': '123', 'subject_srn': 'user:u_742', 'resource_srn': 'grid:r_9001'}); \
+resp = requests.post('http://localhost:5002/compute-pairs', json={'tenant_id': '123', 'subject_type': 'user', 'subject_id': 742, 'resource_type': 'grid', 'resource_id': 9001}); \
 pairs = len(resp.json()['pairs']) if resp.status_code == 200 else 0; \
 print(f'✅ Service healthy - returned {pairs:,} pairs') if pairs > 0 else print('❌ Query failed')"
 

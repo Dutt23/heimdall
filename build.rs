@@ -347,6 +347,18 @@ fn generate_principal_enum(schema: &Schema) -> String {
     code.push_str("        }\n");
     code.push_str("    }\n\n");
 
+    // Generate all() method that returns all principal types
+    code.push_str("    /// Returns all principal types defined in the schema\n");
+    code.push_str("    #[inline(always)]\n");
+    code.push_str("    pub const fn all() -> &'static [Self] {\n");
+    code.push_str("        &[\n");
+    for entity in &principals {
+        let variant = to_pascal_case(&entity.name);
+        code.push_str(&format!("            Self::{},\n", variant));
+    }
+    code.push_str("        ]\n");
+    code.push_str("    }\n\n");
+
     code.push_str("    #[inline(always)]\n");
     code.push_str("    pub const fn uses_aggregates(self) -> bool {\n");
     code.push_str("        match self {\n");

@@ -7,7 +7,7 @@ import requests
 import msgpack
 import sys
 
-BASE_URL = "http://localhost:5001"
+BASE_URL = "http://localhost:5002"
 TENANT = "999"
 USER_ID = 999
 GRID_ID = 999999
@@ -19,10 +19,10 @@ NUM_WORKSPACES = 500
 NUM_PORTFOLIOS = 50
 
 # Calculate expected (50% grant rate)
-EXPECTED_COLL = NUM_GROUPS * (NUM_COLLECTIONS // 2)  # 250,000
-EXPECTED_WS = NUM_GROUPS * (NUM_WORKSPACES // 2)     # 25,000
-EXPECTED_PF = NUM_GROUPS * (NUM_PORTFOLIOS // 2)     # 2,500
-EXPECTED_TOTAL = EXPECTED_COLL + EXPECTED_WS + EXPECTED_PF  # 277,500
+EXPECTED_COLL = NUM_GROUPS * (NUM_COLLECTIONS // 2)  # 500,000 (100 groups × 5,000 grants each)
+EXPECTED_WS = NUM_GROUPS * (NUM_WORKSPACES // 2)     # 25,000 (100 groups × 250 grants each)
+EXPECTED_PF = NUM_GROUPS * (NUM_PORTFOLIOS // 2)     # 2,500 (100 groups × 25 grants each)
+EXPECTED_TOTAL = EXPECTED_COLL + EXPECTED_WS + EXPECTED_PF  # 527,500
 
 print("Verifying massive dataset correctness...")
 print("="*70)
@@ -32,8 +32,10 @@ try:
         f"{BASE_URL}/compute-pairs",
         json={
             "tenant_id": TENANT,
-            "subject_srn": f"user:u_{USER_ID}",
-            "resource_srn": f"grid:r_{GRID_ID}"
+            "subject_type": "user",
+            "subject_id": USER_ID,
+            "resource_type": "grid",
+            "resource_id": GRID_ID
         },
         timeout=300  # 5 minute timeout for massive query
     )

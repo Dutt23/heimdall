@@ -10,6 +10,15 @@ use heimdall::{PrincipalType, ResourceType, RelationshipType};
 use heimdall::cache::{BitmapStore, ComputeEngine};
 use deadpool_redis::{Config, Runtime};
 
+// Helper to parse old SRN format for tests
+fn parse_srn(srn: &str) -> (&str, u32) {
+    let parts: Vec<&str> = srn.split(':').collect();
+    let entity_type = parts[0];
+    let id_str = parts[1].trim_start_matches(|c: char| !c.is_numeric());
+    let id = id_str.parse::<u32>().unwrap();
+    (entity_type, id)
+}
+
 async fn setup_test_redis() -> deadpool_redis::Pool {
     let cfg = Config::from_url("redis://localhost:6379");
     cfg.create_pool(Some(Runtime::Tokio1)).unwrap()
@@ -72,7 +81,15 @@ async fn test_flow_authorization_works() {
     store.add(tenant, "group:g_10", "folder:d_50").await.unwrap();
 
     // Query: Can user u_1 access flow f_100?
-    let pairs = engine.compute_pairs(tenant, "user:u_1", "flow:f_100").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_1");
+    let (res_type, res_id) = parse_srn("flow:f_100");
+    let pairs = engine.compute_pairs(
+        tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     // Should find the folder grant (transitive through hierarchy)
     println!("Returned {} pairs:", pairs.len());
@@ -109,10 +126,15 @@ async fn test_multiple_flows_in_folder() {
 
     // Query each flow
     for flow_id in [101, 102, 103] {
+        let (subj_type, subj_id) = parse_srn("user:u_2");
+        let res_srn = format!("flow:f_{}", flow_id);
+        let (res_type, res_id) = parse_srn(&res_srn);
         let pairs = engine.compute_pairs(
             tenant,
-            "user:u_2",
-            &format!("flow:f_{}", flow_id)
+            heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+            subj_id,
+            heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+            res_id
         ).await.unwrap();
 
         let has_folder = pairs.iter().any(|p| {
@@ -143,7 +165,15 @@ async fn test_credential_cascade() {
     store.add(tenant, "group:g_30", "credential:r_90").await.unwrap();
 
     // Query flow - should cascade all the way up
-    let pairs = engine.compute_pairs(tenant, "user:u_3", "flow:f_200").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_3");
+    let (res_type, res_id) = parse_srn("flow:f_200");
+    let pairs = engine.compute_pairs(
+        tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     println!("Full cascade - {} pairs:", pairs.len());
     for p in &pairs {

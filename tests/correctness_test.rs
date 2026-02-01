@@ -23,6 +23,15 @@ fn get_unique_tenant() -> String {
     format!("test-{}", id)
 }
 
+// Helper to parse old SRN format for tests
+fn parse_srn(srn: &str) -> (&str, u32) {
+    let parts: Vec<&str> = srn.split(':').collect();
+    let entity_type = parts[0];
+    let id_str = parts[1].trim_start_matches(|c: char| !c.is_numeric());
+    let id = id_str.parse::<u32>().unwrap();
+    (entity_type, id)
+}
+
 #[tokio::test]
 async fn test_basic_correctness() {
     // Scenario: 1 user in 3 groups, 1 grid in 5 collections
@@ -52,7 +61,15 @@ async fn test_basic_correctness() {
     store.add(&tenant, "group:g_30", "collection:c_200").await.unwrap();
 
     // Query
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     // Debug output
     println!("Tenant: {}", tenant);
@@ -102,7 +119,15 @@ async fn test_no_grants() {
     store.add(&tenant, "grid:r_9001", "collection:c_100").await.unwrap();
     // No grants added!
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     assert_eq!(pairs.len(), 0, "Should return 0 pairs when no grants exist");
 }
@@ -124,7 +149,15 @@ async fn test_user_not_in_group_with_grant() {
     store.add(&tenant, "grid:r_9001", "collection:c_100").await.unwrap();
     store.add(&tenant, "group:g_20", "collection:c_100").await.unwrap();  // Different group!
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     assert_eq!(pairs.len(), 0, "Should return 0 pairs when user not in group with grant");
 }
@@ -146,7 +179,15 @@ async fn test_grid_not_in_collection_with_grant() {
     store.add(&tenant, "grid:r_9001", "collection:c_100").await.unwrap();
     store.add(&tenant, "group:g_10", "collection:c_200").await.unwrap();  // Different collection!
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     assert_eq!(pairs.len(), 0, "Should return 0 pairs when grid not in collection with grant");
 }
@@ -183,7 +224,15 @@ async fn test_aggregate_filter_reduction() {
     // Only one relevant grant
     store.add(&tenant, "group:g_20", "collection:c_100").await.unwrap();
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     println!("Tenant: {}", tenant);
     println!("Returned {} pairs:", pairs.len());
@@ -220,7 +269,15 @@ async fn test_multiple_chunks() {
     store.add(&tenant, "group:g_10", "collection:c_100").await.unwrap();
     store.add(&tenant, "group:g_10", "collection:c_100100").await.unwrap();
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     assert_eq!(pairs.len(), 2, "Should handle multiple chunks");
 
@@ -252,7 +309,15 @@ async fn test_cascade_to_workspace() {
     store.add(&tenant, "group:g_10", "collection:c_100").await.unwrap();
     store.add(&tenant, "group:g_10", "workspace:w_7").await.unwrap();
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     assert!(pairs.len() >= 2, "Should return collection + workspace pairs, got {}", pairs.len());
 
@@ -285,7 +350,15 @@ async fn test_no_duplicate_pairs() {
     store.add(&tenant, "group:g_10", "collection:c_100").await.unwrap();
     store.add(&tenant, "group:g_10", "collection:c_200").await.unwrap();
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     // Check no duplicates
     let mut sorted_pairs: Vec<_> = pairs.iter().map(|p| (p.principal_id, p.scope_id)).collect();
@@ -312,7 +385,15 @@ async fn test_empty_user_groups() {
     store.add(&tenant, "grid:r_9001", "collection:c_100").await.unwrap();
     store.add(&tenant, "group:g_10", "collection:c_100").await.unwrap();
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     assert_eq!(pairs.len(), 0, "User with no groups should get 0 pairs");
 }
@@ -352,7 +433,15 @@ async fn test_large_scale_correctness() {
         }
     }
 
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     assert_eq!(pairs.len(), expected_pairs, "Should return {} pairs, got {}", expected_pairs, pairs.len());
 
@@ -391,12 +480,28 @@ async fn test_different_tenants_isolated() {
     store.add(&tenant2, "group:g_10", "collection:c_200").await.unwrap();
 
     // Query tenant 1
-    let pairs_123 = engine.compute_pairs(&tenant1, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs_123 = engine.compute_pairs(
+        &tenant1,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
     assert_eq!(pairs_123.len(), 1);
     assert_eq!(pairs_123[0].scope_id, 100);
 
     // Query tenant 2
-    let pairs_456 = engine.compute_pairs(&tenant2, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs_456 = engine.compute_pairs(
+        &tenant2,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
     assert_eq!(pairs_456.len(), 1);
     assert_eq!(pairs_456[0].scope_id, 200);
 }
@@ -503,7 +608,15 @@ async fn test_user_grant_on_workspace_no_group_grants() {
     store.add(&tenant, "user:u_742", "workspace:w_8").await.unwrap();
 
     // Query
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     // Debug output
     println!("Tenant: {}", tenant);
@@ -562,7 +675,15 @@ async fn test_user_grant_on_portfolio_no_group_grants() {
     store.add(&tenant, "user:u_742", "portfolio:p_3").await.unwrap();
 
     // Query
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     println!("Returned {} pairs:", pairs.len());
     for p in &pairs {
@@ -607,7 +728,15 @@ async fn test_grid_direct_workspace_no_collections() {
     store.add(&tenant, "user:u_742", "workspace:w_7").await.unwrap();
 
     // Query
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     println!("Returned {} pairs:", pairs.len());
     for p in &pairs {
@@ -662,7 +791,15 @@ async fn test_mixed_workspace_grants() {
     store.add(&tenant, "group:g_10", "workspace:w_9").await.unwrap();
 
     // Query
-    let pairs = engine.compute_pairs(&tenant, "user:u_742", "grid:r_9001").await.unwrap();
+    let (subj_type, subj_id) = parse_srn("user:u_742");
+    let (res_type, res_id) = parse_srn("grid:r_9001");
+    let pairs = engine.compute_pairs(
+        &tenant,
+        heimdall::cache::type_conversion::parse_principal_type(subj_type).unwrap(),
+        subj_id,
+        heimdall::cache::type_conversion::parse_resource_type(res_type).unwrap(),
+        res_id
+    ).await.unwrap();
 
     println!("Returned {} pairs:", pairs.len());
     for p in &pairs {

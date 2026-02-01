@@ -9,7 +9,7 @@ sample_valid = 0
 
 request = function()
     wrk.headers["Content-Type"] = "application/json"
-    local body = '{"tenant_id":"999","subject_srn":"user:u_999","resource_srn":"grid:r_999999"}'
+    local body = '{"tenant_id":"999","subject_type":"user","subject_id":999,"resource_type":"grid","resource_id":999999}'
     return wrk.format("POST", "/compute-pairs", wrk.headers, body)
 end
 
