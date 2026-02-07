@@ -32,3 +32,5 @@ docker-compose.override.yml
 target/*/build/*/out/schema_types.rs
 
 internal/
+
+feature/
