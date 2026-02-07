@@ -34,3 +34,8 @@ target/*/build/*/out/schema_types.rs
 internal/
 
 feature/
+
+#frontend
+node_modules/
+
+/**/Claude.md
