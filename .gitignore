@@ -39,3 +39,5 @@ feature/
 node_modules/
 
 /**/Claude.md
+
+target/

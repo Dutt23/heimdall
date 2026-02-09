@@ -1,4 +1,4 @@
-import type { Node, Edge, Chunk, GraphSummary } from './types.js'
+import type { Node, Edge, Chunk, GraphSummary, Bounds, ChunkMetadata, ChunkDetailedMetadata, GraphMetadata } from './types.js'
 
 // Generate synthetic graph with deterministic chunking
 export class SyntheticGraph {
@@ -52,6 +52,31 @@ export class SyntheticGraph {
     this.buildChunks()
   }
 
+  private calculateChunkBounds(nodes: Node[]): Bounds {
+    if (nodes.length === 0) {
+      return { x: 0, y: 0, width: 0, height: 0 }
+    }
+
+    let minX = nodes[0].x
+    let maxX = nodes[0].x
+    let minY = nodes[0].y
+    let maxY = nodes[0].y
+
+    for (const node of nodes) {
+      minX = Math.min(minX, node.x)
+      maxX = Math.max(maxX, node.x)
+      minY = Math.min(minY, node.y)
+      maxY = Math.max(maxY, node.y)
+    }
+
+    return {
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY
+    }
+  }
+
   private buildChunks() {
     // Group nodes by chunk
     const nodesByChunk = new Map<string, Node[]>()
@@ -71,12 +96,14 @@ export class SyntheticGraph {
       edgesByChunk.get(edge.chunkId)!.push(edge)
     }
 
-    // Create chunks
+    // Create chunks with calculated bounds
     for (const [chunkId, nodes] of nodesByChunk) {
+      const bounds = this.calculateChunkBounds(nodes)
       this.chunks.set(chunkId, {
         id: chunkId,
         nodes,
-        edges: []
+        edges: [],
+        bounds
       })
     }
 
@@ -87,7 +114,8 @@ export class SyntheticGraph {
         this.chunks.set(chunkId, {
           id: chunkId,
           nodes: [],
-          edges
+          edges,
+          bounds: { x: 0, y: 0, width: 0, height: 0 }
         })
       }
     }
@@ -104,11 +132,55 @@ export class SyntheticGraph {
       maxY = Math.max(maxY, node.y)
     }
 
+    // Generate chunk metadata
+    const chunks: ChunkMetadata[] = []
+    for (const [, chunk] of this.chunks) {
+      if (chunk.bounds) {
+        chunks.push({
+          id: chunk.id,
+          bounds: chunk.bounds,
+          nodeCount: chunk.nodes.length
+        })
+      }
+    }
+
+    // Sort chunks by ID for consistent ordering
+    chunks.sort((a, b) => a.id.localeCompare(b.id))
+
     return {
       totalNodes: this.nodes.length,
       totalEdges: this.edges.length,
       bounds: { minX, maxX, minY, maxY },
-      chunkCount: this.chunks.size
+      chunkCount: this.chunks.size,
+      chunks
+    }
+  }
+
+  getMetadata(): GraphMetadata {
+    const chunks: ChunkDetailedMetadata[] = []
+
+    for (const [, chunk] of this.chunks) {
+      chunks.push({
+        id: chunk.id,
+        bounds: chunk.bounds || { x: 0, y: 0, width: 0, height: 0 },
+        nodeCount: chunk.nodes.length,
+        edgeCount: chunk.edges.length,
+        schemaVersion: 1,
+        graphVersion: 'v1',
+        isPopulated: chunk.nodes.length > 0 || chunk.edges.length > 0
+      })
+    }
+
+    // Sort chunks by ID for consistent ordering
+    chunks.sort((a, b) => a.id.localeCompare(b.id))
+
+    return {
+      chunkCount: this.chunks.size,
+      chunks,
+      schemaVersion: 1,
+      graphVersion: 'v1',
+      totalNodes: this.nodes.length,
+      totalEdges: this.edges.length
     }
   }
 

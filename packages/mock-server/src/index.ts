@@ -26,6 +26,13 @@ app.get('/graph/summary', async () => {
   return graph.getSummary();
 });
 
+// Graph metadata endpoint - returns detailed chunk metadata with bounds and edge counts
+app.get('/graph/metadata', async () => {
+  const metadata = graph.getMetadata();
+  console.log(`[Server] GET /graph/metadata - returning ${metadata.chunkCount} chunks`);
+  return metadata;
+});
+
 // Get chunks by IDs
 app.post<{
   Body: { chunkIds: string[] }
