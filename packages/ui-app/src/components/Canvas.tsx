@@ -15,7 +15,7 @@
  * Architecture: See feature/style-guidance.md for layer separation principles.
  */
 
-import React, { useEffect, useRef, useState, useImperativeHandle } from 'react'
+import React, { useEffect, useRef, useState, useImperativeHandle, useMemo } from 'react'
 import { useCamera, type Viewport } from '../hooks/useCamera'
 import { useDebounce } from '../hooks/useDebounce'
 import { useTileLoader } from '../hooks/useTileLoader'
@@ -61,7 +61,11 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   const lastMouseRef = useRef({ x: 0, y: 0 })
 
   // Load tiles based on viewport and zoom
-  const viewport = getViewport(canvasRef.current?.width || 800, canvasRef.current?.height || 600)
+  // Memoize viewport to prevent infinite loop (prevents new object on every render)
+  const viewport = useMemo(
+    () => getViewport(canvasRef.current?.width || 800, canvasRef.current?.height || 600),
+    [] // Empty dependency - canvas dimensions set on mount, viewport only recalculates if we add dimension tracking
+  )
   const { items: tileItems } = useTileLoader(viewport, camera.zoom)
 
   // Expose reset method to parent
