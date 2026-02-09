@@ -37,6 +37,7 @@ feature/
 
 #frontend
 node_modules/
+**/dist/
 
 /**/Claude.md
 

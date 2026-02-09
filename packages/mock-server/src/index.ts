@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
-import { SyntheticGraph } from './graph.js';
+import { TileGenerator } from './tile-generator.js';
 
 const app = Fastify({
   logger: {
@@ -12,49 +12,67 @@ await app.register(cors, {
   origin: true,
 });
 
-// Initialize synthetic graph
-const graph = new SyntheticGraph(10000);
-const summary = graph.getSummary();
-console.log('Generated synthetic graph:', summary);
+// Initialize tile generator for synthetic data
+const tileGen = new TileGenerator();
 
 app.get('/health', async () => {
   return { status: 'ok', timestamp: new Date().toISOString() };
 });
 
-// Graph summary endpoint
-app.get('/graph/summary', async () => {
-  return graph.getSummary();
-});
-
-// Graph metadata endpoint - returns detailed chunk metadata with bounds and edge counts
-app.get('/graph/metadata', async () => {
-  const metadata = graph.getMetadata();
-  console.log(`[Server] GET /graph/metadata - returning ${metadata.chunkCount} chunks`);
-  return metadata;
-});
-
-// Get chunks by IDs
+// POST /v1/tiles:batchGet - Get tile blobs for batch of coordinates
 app.post<{
-  Body: { chunkIds: string[] }
-}>('/graph/chunks', async (request) => {
-  const { chunkIds } = request.body;
+  Body: {
+    graphId: string;
+    viewId: string;
+    level: number;
+    tiles: Array<{ tx: number; ty: number }>;
+    budget?: { maxItemsPerTile: number; maxAggEdgesPerTile: number; maxBytesPerTile: number };
+  }
+}>('/v1/tiles:batchGet', async (request) => {
+  const { graphId, viewId, level, tiles, budget } = request.body;
 
-  if (!Array.isArray(chunkIds)) {
-    return { error: 'chunkIds must be an array' };
+  if (!graphId || !viewId || level === undefined || !Array.isArray(tiles)) {
+    return { error: 'Missing required fields' };
   }
 
-  const chunks = graph.getChunks(chunkIds);
-  return { chunks };
+  const defaultBudget = {
+    maxItemsPerTile: 1500,
+    maxAggEdgesPerTile: 800,
+    maxBytesPerTile: 512_000,
+    ...budget
+  };
+
+  const tileBlobs = tiles.map(tile =>
+    tileGen.generateTile(graphId, viewId, level, tile.tx, tile.ty, defaultBudget)
+  );
+
+  return {
+    asOfTs: Date.now(),
+    tiles: tileBlobs
+  };
 });
 
-// Get all chunk IDs (for testing)
-app.get('/graph/chunk-ids', async () => {
-  return { chunkIds: graph.getAllChunkIds() };
+// GET /v1/partitions/:id/children - Get child partitions
+app.get<{
+  Params: { id: string }
+}>('/v1/partitions/:id/children', async (request) => {
+  const { id } = request.params;
+  const children = tileGen.getPartitionChildren(id);
+  return children;
+});
+
+// GET /v1/partitions/:id/representatives - Get top-K representatives
+app.get<{
+  Params: { id: string }
+}>('/v1/partitions/:id/representatives', async (request) => {
+  const { id } = request.params;
+  const reps = tileGen.getRepresentatives(id);
+  return reps;
 });
 
 const start = async () => {
   try {
-    await app.listen({ port: 3001, host: '0.0.0.0' });
+    await app.listen({ port: 3001, host: '127.0.0.1' });
     console.log('Mock server running at http://localhost:3001');
   } catch (err) {
     app.log.error(err);

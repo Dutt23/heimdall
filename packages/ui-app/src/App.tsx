@@ -8,7 +8,6 @@ function App() {
   const {
     summary,
     nodes,
-    edges,
     loadedChunkCount,
     totalChunkCount,
     loading,

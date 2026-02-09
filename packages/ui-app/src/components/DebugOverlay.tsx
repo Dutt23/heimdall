@@ -7,8 +7,6 @@
  * Architecture: See feature/style-guidance.md for layer separation principles.
  */
 
-import React from 'react'
-
 export interface DebugOverlayProps {
   fps: number
   zoom: number

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 /// Tile blob containing items and edges
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TileBlob {
+    pub level: u8,
     pub tx: u32,
     pub ty: u32,
     pub items: Vec<TileItem>,
@@ -66,4 +67,17 @@ fn default_max_bytes() -> u32 { 512_000 }
 pub struct TileBatchResponse {
     pub as_of_ts: i64,
     pub tiles: Vec<TileBlob>,
+}
+
+/// Partition statistics (from billion-scale-architrcture-datastore.md)
+///
+/// Baseline stats stored in partition_summary, updated incrementally.
+/// These represent stable counters for a partition.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartitionStats {
+    pub partition_id: String,
+    pub node_count: u32,
+    pub edge_count: u32,
+    pub change_rate_per_min: f32,
+    pub hotness: f32,
 }
