@@ -1,3 +1,7 @@
+⚡ **[Quick Start Guide](QUICK_REFERENCE.md)** - 5-minute daily reference for running servers, testing, git, and debugging
+
+---
+
 ## 🚦 Optimal Session Workflow - FOLLOW THIS EVERY TIME
 
 **MANDATORY: Use this decision tree for EVERY task to maximize efficiency and minimize cost.**
@@ -44,6 +48,13 @@ Task(subagent_type="Explore", model="haiku",
 
 ### Step 3: Implementation Workflow
 
+**CRITICAL: Before starting any iteration, identify work that can be parallelized and launch agents concurrently.**
+
+**Pre-Implementation Planning:**
+1. **Identify parallel-safe tasks** - Which tasks have no dependencies on each other?
+2. **Launch agents in parallel** - Use SINGLE message with multiple Task calls
+3. **Plan comprehensive testing** - Testing is NOT optional, plan it upfront
+
 **MANDATORY ORDER:**
 
 1. **Create Tasks** (if 3+ steps):
@@ -72,12 +83,29 @@ AskUserQuestion(
 
 4. **Write Code** with Sonnet (Edit/Write tools)
 
-5. **Compile/Test with Haiku**:
+5. **Compile/Test with Haiku** (MANDATORY - DO NOT SKIP):
 ```python
 Task(subagent_type="Bash", model="haiku",
      prompt="Compile metadata-io and report errors")
 Task(subagent_type="Bash", model="haiku",
      prompt="Run ParallelReindexOrchestratorTest")
+```
+
+**Testing Requirements:**
+- ✅ Run existing tests after ANY code change
+- ✅ Add new tests for new functionality (when non-trivial)
+- ✅ Verify with manual testing (examples, UI interaction)
+- ✅ Check for regressions in related functionality
+- ❌ NEVER skip testing to "save time" - bugs cost more to fix later
+
+**Comprehensive Testing Checklist:**
+```
+[ ] Unit tests pass (if applicable)
+[ ] Integration tests pass
+[ ] Manual verification done
+[ ] Edge cases tested
+[ ] Performance verified (benchmarks for perf-sensitive code)
+[ ] No regressions in related functionality
 ```
 
 6. **Update Tasks**:
@@ -109,6 +137,9 @@ TaskUpdate(taskId="1", status="completed")
 ❌ Making architectural decisions without AskUserQuestion
 ❌ Not creating tasks for multi-step work
 ❌ Not updating memory with learnings
+❌ **Sequential work when tasks can be parallelized**
+❌ **Skipping testing to "save time" - bugs cost more to fix later**
+❌ **Not identifying parallel work at iteration start**
 
 ### Example: Perfect Session
 
@@ -118,23 +149,287 @@ User: "Implement parallel Redis optimization"
 Step 1: Context gathering
   - Check feature/parallel-redis-optimization.md ✅
   - Check claude-mem for past work ✅
+
 Step 2: This is complex → EnterPlanMode ✅
   - Spawn 3 Haiku agents to explore code in parallel ✅
   - Design approach ✅
   - AskUserQuestion about config values ✅
   - Get approval ✅
-Step 3: Implementation
+
+Step 3: Pre-Implementation Planning ✅
+  - Identify parallel tasks:
+    * Task A: Implement connection pooling (independent)
+    * Task B: Add pipeline batching (independent)
+    * Task C: Update query logic (depends on A & B)
+  - Launch A & B in parallel with SINGLE message:
+    Task(Bash, haiku, "Implement connection pooling")
+    Task(Bash, haiku, "Implement pipeline batching")
+  - Plan tests: Unit tests for pooling, integration for full flow
+
+Step 4: Implementation
   - TaskCreate for 5 sub-tasks ✅
   - Write code with Sonnet ✅
-  - Compile/test with Haiku agents ✅
+  - Compile/test with Haiku agents (MANDATORY) ✅
+    * Run existing test suite
+    * Add new tests for pooling logic
+    * Verify with benchmarks
   - TaskUpdate as completed ✅
-Step 4: Update feature/parallel-redis-optimization.md with decisions ✅
-Step 5: Update MEMORY.md with learnings ✅
+
+Step 5: Update feature/parallel-redis-optimization.md with decisions ✅
+Step 6: Update MEMORY.md with learnings ✅
 
 Cost: ~$3-5 (mostly Haiku)
-Time: Faster (parallel agents)
-Quality: Better (user approval, tracked progress)
+Time: Faster (parallel agents + comprehensive testing catches bugs early)
+Quality: Better (user approval, tracked progress, well-tested)
 ```
+
+## Parallelization Strategy (MANDATORY)
+
+**CRITICAL RULE: Before starting any iteration, identify tasks that can run in parallel and launch agents concurrently in a SINGLE message.**
+
+### How to Identify Parallel Work
+
+**Step 1: List all tasks for the iteration**
+```
+Example iteration tasks:
+1. Read FileA.ts to understand structure
+2. Read FileB.ts to understand API
+3. Implement feature X in FileA.ts
+4. Implement feature Y in FileB.ts
+5. Add tests for X
+6. Add tests for Y
+```
+
+**Step 2: Build dependency graph**
+```
+Task 1 (Read FileA) → Task 3 (Implement X) → Task 5 (Test X)
+Task 2 (Read FileB) → Task 4 (Implement Y) → Task 6 (Test Y)
+
+No dependency between Task 1 and Task 2 → CAN PARALLELIZE
+No dependency between Task 5 and Task 6 → CAN PARALLELIZE
+```
+
+**Step 3: Launch parallel tasks in SINGLE message**
+```python
+# ✅ CORRECT: Single message with multiple agents
+Task(Explore, haiku, "Read FileA.ts and summarize structure")
+Task(Explore, haiku, "Read FileB.ts and summarize API")
+
+# ❌ WRONG: Sequential messages
+Task(Explore, haiku, "Read FileA.ts")
+# Wait for result...
+Task(Explore, haiku, "Read FileB.ts")
+# Wait for result...
+```
+
+### Parallelization Patterns
+
+**Pattern 1: File Exploration**
+```python
+# Reading multiple independent files
+Task(Explore, haiku, "Read Canvas.tsx")
+Task(Explore, haiku, "Read PointRenderer.ts")
+Task(Explore, haiku, "Read useCamera.ts")
+# All 3 run simultaneously, results come back together
+```
+
+**Pattern 2: Testing Multiple Modules**
+```python
+# Running tests for independent modules
+Task(Bash, haiku, "Run Canvas component tests")
+Task(Bash, haiku, "Run PointRenderer tests")
+Task(Bash, haiku, "Run useCamera hook tests")
+```
+
+**Pattern 3: Implementation + Testing**
+```python
+# After implementing, test in parallel
+Task(Bash, haiku, "Compile TypeScript")
+Task(Bash, haiku, "Run unit tests")
+Task(Bash, haiku, "Run integration tests")
+```
+
+**Pattern 4: Code Generation**
+```python
+# Generating multiple independent components
+Task(Bash, haiku, "Generate mock data for users")
+Task(Bash, haiku, "Generate mock data for documents")
+Task(Bash, haiku, "Generate mock data for groups")
+```
+
+### When NOT to Parallelize
+
+❌ **Tasks with dependencies:**
+```python
+# WRONG: These depend on each other
+Task(Bash, haiku, "Build package")
+Task(Bash, haiku, "Run tests")  # Needs build to complete first!
+
+# RIGHT: Chain with && or run sequentially
+Task(Bash, haiku, "Build package && run tests")
+```
+
+❌ **Shared state modification:**
+```python
+# WRONG: Both modify same file
+Task(Edit, sonnet, "Update FileA.ts")
+Task(Edit, sonnet, "Update FileA.ts")  # Conflict!
+
+# RIGHT: Do sequentially or in single edit
+```
+
+### Performance Impact
+
+**Without parallelization:**
+```
+Task 1: 10 seconds
+Task 2: 10 seconds
+Task 3: 10 seconds
+Total: 30 seconds
+```
+
+**With parallelization:**
+```
+Task 1, 2, 3: All launch simultaneously
+Total: 10 seconds (3x faster!)
+```
+
+**Cost stays the same, but time is 3x faster**
+
+## Comprehensive Testing Requirements (MANDATORY)
+
+**CRITICAL RULE: Testing is NOT optional. Every code change must be tested before considering work complete.**
+
+### Testing Checklist (Complete ALL items)
+
+```
+Before marking ANY task complete:
+
+[ ] Existing tests pass
+    → Run: cargo test -- --test-threads=1
+    → Run: pnpm test (for frontend)
+    → Run: make test (for project-specific)
+
+[ ] New tests added (if functionality is non-trivial)
+    → Unit tests for new functions/classes
+    → Integration tests for new features
+    → Edge case coverage
+
+[ ] Manual verification done
+    → Run examples: cargo run --example ...
+    → Test UI interactions manually
+    → Verify visual output
+
+[ ] Performance verified (for perf-sensitive code)
+    → Run benchmarks: make wrk-*
+    → Check no regressions
+    → Document before/after numbers
+
+[ ] No regressions
+    → Test related functionality still works
+    → Check side effects
+    → Verify backward compatibility
+```
+
+### When to Add Tests
+
+**✅ ALWAYS add tests for:**
+- New algorithms or logic
+- State management (hooks, stores)
+- Data transformations
+- API endpoints
+- Critical user workflows
+- Bug fixes (test that catches the bug)
+
+**✅ Consider tests for:**
+- Utility functions (if non-trivial)
+- Complex UI interactions
+- Edge cases in existing code
+
+**❌ Can skip tests for:**
+- Trivial boilerplate (configs, simple types)
+- Visual-only components (no logic)
+- Temporary scaffolding
+
+### Testing Cost Optimization
+
+**Use Haiku agents to run tests:**
+```python
+# ✅ CHEAP: Haiku runs tests
+Task(Bash, haiku, "Run test suite and report results")
+Cost: ~$0.01
+
+# ❌ EXPENSIVE: Sonnet runs tests
+Bash(command="cargo test")
+Cost: ~$0.10 (10x more expensive)
+```
+
+**Run tests in parallel:**
+```python
+# Launch multiple test suites simultaneously
+Task(Bash, haiku, "Run unit tests")
+Task(Bash, haiku, "Run integration tests")
+Task(Bash, haiku, "Run benchmark verification")
+# All run concurrently, results come back together
+```
+
+### Test Failure Protocol
+
+**When tests fail:**
+1. **Stop immediately** - Don't continue implementation
+2. **Read failure output** - Use Haiku Explore agent
+3. **Fix the bug** - Use Sonnet to fix
+4. **Re-run tests** - Use Haiku Bash agent
+5. **Only continue when green** - All tests must pass
+
+**Never skip this:**
+```
+❌ WRONG:
+    Tests fail → "I'll fix it later" → Continue to next task
+    Result: Accumulating bugs, harder to debug
+
+✅ RIGHT:
+    Tests fail → Fix immediately → Verify green → Continue
+    Result: Clean, working code at each step
+```
+
+### Example: Comprehensive Testing Session
+
+```
+User: "Add caching to data fetcher"
+
+Step 1: Identify parallel work
+  - Read current fetcher code (Task A)
+  - Read cache interface docs (Task B)
+  → Launch A & B in parallel ✅
+
+Step 2: Implementation
+  - Write cache wrapper ✅
+  - Add tests immediately:
+    * Test cache hit
+    * Test cache miss
+    * Test cache eviction
+    * Test concurrent access
+
+Step 3: Testing (parallel)
+  - Task(Bash, haiku, "Run new cache tests")
+  - Task(Bash, haiku, "Run existing fetcher tests")
+  - Task(Bash, haiku, "Run integration tests")
+  → All 3 test suites run simultaneously ✅
+
+Step 4: Manual verification
+  - Run example with caching enabled
+  - Verify performance improvement
+  - Check cache stats ✅
+
+Step 5: Only mark complete when ALL tests pass ✅
+```
+
+**This approach:**
+- ✅ Finds bugs immediately (cheap to fix)
+- ✅ Prevents regressions
+- ✅ Saves cost (bugs are expensive to fix later)
+- ✅ Maintains code quality
 
 ## Model Selection and Cost Optimization
 
@@ -1221,6 +1516,81 @@ Each feature file should contain:
 - **Implementation Notes**: Details discovered during work
 - **Trade-offs**: What was considered and rejected, why?
 
+### Learnings Documentation (Per Feature)
+
+**Create `feature/learnings/` directory for detailed notes:**
+
+```
+feature/
+├── viewport-ui-feature.md          # Requirements & architecture
+├── output_feature_tasks.md         # Task tracking with inline notes
+└── learnings/
+    ├── viewport-ui-learnings.md    # Detailed learnings
+    └── README.md                   # Index of learnings
+```
+
+**What goes in learnings files:**
+
+```markdown
+# Viewport UI - Learnings & Failed Approaches
+
+## Iteration 0: Skeleton
+
+### Task: setup_monorepo_structure
+
+**❌ Approach 1: Lerna (FAILED)**
+- Tried: Lerna monorepo
+- Why: Seemed standard for monorepos
+- Issue: Too heavy, slow installs, complex config
+- Time wasted: 45 minutes
+- Cost: $1.20
+
+**❌ Approach 2: npm workspaces (FAILED)**
+- Tried: npm workspaces with React
+- Why: Built into npm, no extra deps
+- Issue: Peer dependency hoisting problems
+- Symptom: "React hook rules violated" errors
+- Time wasted: 30 minutes
+- Cost: $0.80
+
+**✅ Approach 3: pnpm workspaces (SUCCESS)**
+- Why chosen: Fast, good TypeScript support
+- Config: shamefully-hoist=true in .npmrc
+- Resolved: All peer dependency issues
+- Lesson: pnpm better for TypeScript monorepos
+
+### Task: create_package_skeletons
+
+**✅ Parallel Haiku agents worked perfectly**
+- Created 6 packages in parallel
+- Cost: $0.05 vs $0.60 sequential Sonnet
+- Time: 30 seconds vs 5 minutes
+- Lesson: Always parallelize independent tasks
+
+## General Learnings
+
+1. **Don't assume standard = best**
+   - Lerna is "standard" but pnpm is better
+
+2. **Try with Haiku first**
+   - 92% cost savings for boilerplate
+
+3. **Document failures immediately**
+   - Easy to forget why something didn't work
+```
+
+**Update learnings as you work:**
+- Add failed approaches immediately
+- Include error messages and symptoms
+- Note time/cost wasted
+- Document why final approach worked
+
+**Benefits:**
+- Never repeat same mistakes
+- Massive cost savings (avoid retrying failed approaches)
+- Help future sessions/developers
+- Build institutional knowledge
+
 ### Task Tracking Convention
 
 **File: `feature/output_feature_tasks.md`**
@@ -1299,14 +1669,60 @@ Tasks are listed in implementation order with status suffixes:
 **When task is complete (update IMMEDIATELY, don't ask):**
 ```markdown
 - [x] task_name_completed
-  Note: Used approach X because Y
+  ✅ Approach: Used X because Y
+  ❌ Failed: Tried Z but failed because...
+  📝 Notes: Implementation details
 ```
 
 **Key principle: Task updates are progress tracking, not decisions.**
 - ✅ Update tasks as you complete them
 - ✅ Add notes about implementation
+- ✅ Document failed approaches (avoid repeating mistakes)
 - ❌ DON'T ask "Should I mark this complete?"
 - ❌ DON'T wait for approval to update status
+
+### Documenting Approaches & Failures (CRITICAL)
+
+**Under each task, document:**
+
+1. **✅ What worked:**
+   ```markdown
+   ✅ Approach: Used pnpm workspaces instead of Lerna
+      Reason: Simpler, faster, better TypeScript support
+   ```
+
+2. **❌ What failed:**
+   ```markdown
+   ❌ Failed: Tried npm workspaces first
+      Issue: Hoisting problems with React peer dependencies
+      Time wasted: 15 minutes
+   ```
+
+3. **📝 Implementation notes:**
+   ```markdown
+   📝 Notes: Set shamefully-hoist=true in .npmrc to fix
+   ```
+
+**Why this matters:**
+- Prevents repeating failed approaches
+- Saves cost (don't pay to try same thing twice)
+- Helps future sessions understand decisions
+- Creates implementation history
+
+**Example task with learnings:**
+```markdown
+- [x] implement_bounded_fetcher_completed
+  ✅ Approach: Used priority queue with AbortController
+     Reason: Allows cancelling stale requests on pan/zoom
+  ❌ Failed: Initially tried limiting queue size at fetch level
+     Issue: Requests still sent to network before cancellation
+     Time wasted: 30 minutes, $0.50
+  ❌ Failed: Tried SharedWorker for request deduplication
+     Issue: Safari doesn't support SharedWorker
+     Time wasted: 20 minutes, $0.30
+  📝 Notes: Final approach uses Map of inflight requests
+     with AbortController per request. Max 12 concurrent.
+```
 
 **If blocked:**
 ```markdown
@@ -1418,6 +1834,74 @@ cargo run --example manual_verify_complex --release
 cargo run --example profile_query --release
 cargo run --example verify_large_request --release
 ```
+
+### Frontend Testing (Viewport UI)
+
+**Testing Strategy:**
+- Use **Vitest** (Vite-native, fast, zero-config)
+- Test complexity threshold: Only add tests when functionality becomes non-trivial
+- Focus on logic/hooks, not simple rendering
+
+**When to Add Tests:**
+```
+✅ Add tests when:
+- Complex state logic (camera transforms, cache policies)
+- Algorithms (LOD decisions, clustering, viewport queries)
+- Data transformations (chunk decoding, buffer updates)
+- Critical user interactions (selection, filtering)
+
+❌ Skip tests for:
+- Simple UI shells (basic layout, styling)
+- Boilerplate (package setup, configs)
+- Visual-only components (before they have logic)
+```
+
+**Vitest Setup:**
+```bash
+# Install (in ui-app package)
+pnpm add -D vitest @testing-library/react @testing-library/jest-dom
+
+# Run tests
+pnpm test              # Watch mode
+pnpm test:run          # Single run
+pnpm test:coverage     # With coverage
+```
+
+**Test Examples:**
+```typescript
+// hooks/useCamera.test.ts
+import { renderHook, act } from '@testing-library/react'
+import { useCamera } from './useCamera'
+
+test('pan updates camera position', () => {
+  const { result } = renderHook(() => useCamera())
+  act(() => result.current.pan(10, 20))
+  expect(result.current.camera.x).toBe(10)
+  expect(result.current.camera.y).toBe(20)
+})
+
+// renderer/PointRenderer.test.ts
+test('setPoints updates point count', () => {
+  const gl = createMockWebGLContext()
+  const renderer = new PointRenderer(gl)
+  renderer.setPoints([{ x: 0, y: 0 }])
+  expect(renderer.pointCount).toBe(1)
+})
+```
+
+**Use Haiku Bash agents to run tests:**
+```python
+Task(
+    subagent_type="Bash",
+    model="haiku",
+    prompt="Run Vitest tests in packages/ui-app and report results"
+)
+```
+
+**Decision: Iteration 0 deferred tests**
+- Reasoning: Functionality too simple (basic layout, rendering)
+- Manual verification sufficient (FPS counter, visual inspection)
+- Tests added in later iterations when complexity increases
 
 ### Schema-Driven Architecture
 
