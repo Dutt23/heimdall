@@ -32,7 +32,6 @@ function App() {
       <div className="canvas-container">
         <Canvas
           ref={canvasRef}
-          nodes={nodes}
           onViewportChange={handleViewportChange}
         />
       </div>

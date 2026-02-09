@@ -18,24 +18,31 @@
 import React, { useEffect, useRef, useState, useImperativeHandle } from 'react'
 import { useCamera, type Viewport } from '../hooks/useCamera'
 import { useDebounce } from '../hooks/useDebounce'
+import { useTileLoader } from '../hooks/useTileLoader'
 import { PointRenderer, type Point } from '../renderer/PointRenderer'
 import { getNodeColor } from '../styling/nodeStyles'
 import { DebugOverlay } from './DebugOverlay'
 
-interface Node {
-  id: string
-  x: number
-  y: number
-  type: string
-  chunkId: string
+// Helper to convert NodeColor or RGB string to RGBA tuple
+function colorToRgba(color: string | [number, number, number, number] | undefined): [number, number, number, number] | undefined {
+  if (!color) return undefined
+  if (Array.isArray(color)) return color
+
+  // Parse rgb(r, g, b) string
+  const match = color.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/)
+  if (match) {
+    return [parseInt(match[1]), parseInt(match[2]), parseInt(match[3]), 255]
+  }
+
+  // Default fallback
+  return [200, 200, 200, 255]
 }
 
 interface CanvasProps {
-  nodes?: Node[]
   onViewportChange?: (viewport: Viewport) => void
 }
 
-export const Canvas = React.forwardRef<any, CanvasProps>(({ nodes = [], onViewportChange }, ref) => {
+export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, ref) => {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const glRef = useRef<WebGLRenderingContext | null>(null)
   const rendererRef = useRef<PointRenderer | null>(null)
@@ -52,6 +59,10 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ nodes = [], onViewpo
 
   const isDraggingRef = useRef(false)
   const lastMouseRef = useRef({ x: 0, y: 0 })
+
+  // Load tiles based on viewport and zoom
+  const viewport = getViewport(canvasRef.current?.width || 800, canvasRef.current?.height || 600)
+  const { items: tileItems } = useTileLoader(viewport, camera.zoom)
 
   // Expose reset method to parent
   useImperativeHandle(ref, () => ({
@@ -196,32 +207,35 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ nodes = [], onViewpo
     }
   }, []) // Empty deps - only run once on mount
 
-  // Update points when nodes change
+  // Update points when tile items change
   useEffect(() => {
-    console.log('[Canvas] Nodes effect triggered, nodes.length:', nodes?.length || 0, 'renderer exists:', !!rendererRef.current)
+    console.log('[Canvas] Tile items effect triggered, items.length:', tileItems?.length || 0, 'renderer exists:', !!rendererRef.current)
 
     if (!rendererRef.current) {
       console.warn('[Canvas] No renderer yet, skipping setPoints')
       return
     }
 
-    if (!nodes || nodes.length === 0) {
-      console.warn('[Canvas] No nodes provided')
+    if (!tileItems || tileItems.length === 0) {
+      console.warn('[Canvas] No tile items loaded')
       return
     }
 
-    // Convert nodes to points with colors based on type
-    // Colors are defined in styling layer (see src/styling/nodeStyles.ts)
-    const points: Point[] = nodes.map(node => ({
-      x: node.x,
-      y: node.y,
-      color: getNodeColor(node.type)
-    }))
+    // Convert tile items to points with colors based on item kind
+    // PARTITION items are colored differently from NODE items
+    const points: Point[] = tileItems.map(item => {
+      const rawColor = item.kind === 'PARTITION' ? 'rgb(100, 150, 255)' : getNodeColor('default')
+      return {
+        x: item.x,
+        y: item.y,
+        color: colorToRgba(rawColor)
+      }
+    })
 
-    console.log('[Canvas] Setting', points.length, 'points')
+    console.log('[Canvas] Setting', points.length, 'tile items as points')
     rendererRef.current.setPoints(points)
     setPointCount(points.length)
-  }, [nodes])
+  }, [tileItems])
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
