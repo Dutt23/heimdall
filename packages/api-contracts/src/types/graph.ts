@@ -34,6 +34,7 @@ export interface ChunkBounds {
 /**
  * Metadata for a single chunk within the graph
  * Chunks divide the graph into spatial tiles for efficient querying and rendering
+ * @deprecated Use TileBlob instead - chunk-based architecture replaced with tile-based for billion-scale support
  */
 export interface ChunkMetadata {
   /** Unique identifier for the chunk (e.g., "node:c0", "edge:c1:c2") */
@@ -76,6 +77,7 @@ export interface GraphMetadata {
 /**
  * Result of a viewport query executed by the WASM module
  * Contains the chunks that intersect with the viewport and the appropriate LOD
+ * @deprecated Use query_visible() method instead - returns JSON with visible item IDs
  */
 export interface ViewportQueryResult {
   /** IDs of chunks that intersect with the viewport */
@@ -90,4 +92,141 @@ export interface ViewportQueryResult {
   incomplete: boolean
   /** Query execution time in milliseconds */
   queryTimeMs: number
+}
+
+/**
+ * Tile coordinate in the hierarchical tile grid
+ * Identifies a single tile at a given zoom level
+ */
+export interface TileCoord {
+  /** Tile X coordinate (0-based) */
+  tx: number
+  /** Tile Y coordinate (0-based) */
+  ty: number
+}
+
+/**
+ * Type discriminant for items in a tile
+ */
+export type ItemKind = 'PARTITION' | 'NODE'
+
+/**
+ * Statistics for a partition node
+ * High-level summary of partition contents
+ */
+export interface PartitionStats {
+  /** Number of nodes in partition */
+  nodeCount: number
+  /** Number of edges in partition */
+  edgeCount: number
+  /** Rate of changes per minute (for freshness tracking) */
+  changeRatePerMin?: number
+  /** Hotness score (0-1) indicating activity level */
+  hotness?: number
+}
+
+/**
+ * Statistics for a representative node
+ * Subset of node properties for lightweight rendering
+ */
+export interface NodeStats {
+  /** Node degree (number of edges) */
+  degree?: number
+  /** Centrality score for importance ranking */
+  centrality?: number
+  /** Last updated timestamp */
+  lastUpdated?: number
+}
+
+/**
+ * Single item (partition bubble or representative node) in a tile
+ */
+export interface TileItem {
+  /** Item type: PARTITION (bubble) or NODE (representative) */
+  kind: ItemKind
+  /** Unique identifier for the item */
+  id: string
+  /** X coordinate in world space */
+  x: number
+  /** Y coordinate in world space */
+  y: number
+  /** Visual radius of the item */
+  radius: number
+  /** Optional statistics depending on item kind */
+  stats?: PartitionStats | NodeStats
+}
+
+/**
+ * Aggregated edge between partitions/clusters
+ * Represents bundled edges for efficient rendering
+ */
+export interface AggEdge {
+  /** Source item ID */
+  fromId: string
+  /** Target item ID */
+  toId: string
+  /** Weight: number of edges represented */
+  weight: number
+  /** Edge classification (e.g., "direct", "indirect") */
+  edgeClass?: string
+}
+
+/**
+ * Budget constraints for tile generation
+ * Controls how much data is included per tile
+ */
+export interface TileBudget {
+  /** Maximum items (partitions + nodes) per tile */
+  maxItemsPerTile: number
+  /** Maximum aggregated edges per tile */
+  maxAggEdgesPerTile?: number
+  /** Maximum tile size in bytes */
+  maxBytesPerTile?: number
+}
+
+/**
+ * A single tile containing items and aggregated edges
+ * Represents a fixed region of the world at a given zoom level
+ */
+export interface TileBlob {
+  /** Tile X coordinate */
+  tx: number
+  /** Tile Y coordinate */
+  ty: number
+  /** Zoom level this tile belongs to */
+  level: number
+  /** Items in this tile (partitions and representative nodes) */
+  items: TileItem[]
+  /** Aggregated edges between items */
+  aggEdges: AggEdge[]
+  /** Whether this tile exceeded budget and items were truncated */
+  truncated: boolean
+  /** Timestamp when tile was generated/cached (milliseconds since epoch) */
+  asOfTs?: number
+}
+
+/**
+ * Request to fetch multiple tiles in a single batch
+ */
+export interface TileBatchRequest {
+  /** Graph identifier */
+  graphId: string
+  /** View identifier (e.g., "byType", "byDomain") */
+  viewId: string
+  /** Zoom level to fetch tiles for */
+  level: number
+  /** Tiles to fetch */
+  tiles: TileCoord[]
+  /** Budget constraints for tile generation */
+  budget: TileBudget
+}
+
+/**
+ * Response containing fetched tiles
+ */
+export interface TileBatchResponse {
+  /** Timestamp of response (milliseconds since epoch) */
+  asOfTs: number
+  /** Fetched tiles */
+  tiles: TileBlob[]
 }
