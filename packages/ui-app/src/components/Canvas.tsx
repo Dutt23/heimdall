@@ -42,6 +42,20 @@ interface CanvasProps {
   onViewportChange?: (viewport: Viewport) => void
 }
 
+/**
+ * Debug API for testing (exposed as window.__graph)
+ * Allows tests to inspect and control canvas state
+ */
+interface DebugAPI {
+  getCamera: () => { x: number; y: number; zoom: number }
+  getWorldBounds: () => { minX: number; maxX: number; minY: number; maxY: number }
+  fitToBounds: (bounds: { minX: number; maxX: number; minY: number; maxY: number }) => void
+  setCamera: (x: number, y: number, zoom: number) => void
+  renderOnce: () => Promise<void>
+  isStable: () => boolean
+  getLoadedTiles: () => Map<string, any>
+}
+
 export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, ref) => {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const glRef = useRef<WebGLRenderingContext | null>(null)
@@ -49,7 +63,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   const frameIdRef = useRef<number>(0)
   const [fps, setFps] = useState(0)
   const [pointCount, setPointCount] = useState(0)
-  const { camera, pan, zoom, getViewport, reset } = useCamera()
+  const { camera, pan, zoom, getViewport, reset, setZoom } = useCamera()
 
   // Track latest camera state for render loop
   const cameraRef = useRef(camera)
@@ -66,12 +80,72 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     () => getViewport(canvasRef.current?.width || 800, canvasRef.current?.height || 600),
     [] // Empty dependency - canvas dimensions set on mount, viewport only recalculates if we add dimension tracking
   )
-  const { items: tileItems } = useTileLoader(viewport, camera.zoom)
+  const { items: tileItems, tiles: loadedTiles } = useTileLoader(viewport, camera.zoom)
 
   // Expose reset method to parent
   useImperativeHandle(ref, () => ({
     resetCamera: () => reset()
   }))
+
+  // Set up debug API for testing
+  useEffect(() => {
+    const debugAPI: DebugAPI = {
+      getCamera: () => ({
+        x: camera.x,
+        y: camera.y,
+        zoom: camera.zoom,
+      }),
+      getWorldBounds: () => {
+        const vp = getViewport(canvasRef.current?.width || 1280, canvasRef.current?.height || 720)
+        return {
+          minX: vp.x,
+          maxX: vp.x + vp.width,
+          minY: vp.y,
+          maxY: vp.y + vp.height,
+        }
+      },
+      fitToBounds: (bounds) => {
+        const width = bounds.maxX - bounds.minX
+        const height = bounds.maxY - bounds.minY
+        const canvasWidth = canvasRef.current?.width || 1280
+        const canvasHeight = canvasRef.current?.height || 720
+        const zoomX = canvasWidth / width
+        const zoomY = canvasHeight / height
+        const newZoom = Math.min(zoomX, zoomY)
+        const centerX = (bounds.minX + bounds.maxX) / 2
+        const centerY = (bounds.minY + bounds.maxY) / 2
+        setZoom(newZoom)
+        pan(centerX - camera.x, centerY - camera.y)
+      },
+      setCamera: (x, y, newZoom) => {
+        setZoom(newZoom)
+        pan(x - camera.x, y - camera.y)
+      },
+      renderOnce: async () => {
+        // Advance fake timers to trigger one frame
+        return new Promise((resolve) => {
+          setTimeout(resolve, 0)
+        })
+      },
+      isStable: () => {
+        // For now, always return true
+        // In real implementation, check if any tiles are loading
+        return true
+      },
+      getLoadedTiles: () => loadedTiles,
+    }
+
+    // Expose on window for testing
+    if (typeof window !== 'undefined') {
+      (window as any).__graph = debugAPI
+    }
+
+    return () => {
+      if (typeof window !== 'undefined') {
+        delete (window as any).__graph
+      }
+    }
+  }, [camera, setZoom, pan, getViewport, loadedTiles])
 
   // Debounced viewport change notification
   const notifyViewportChange = useDebounce((viewport: Viewport) => {
