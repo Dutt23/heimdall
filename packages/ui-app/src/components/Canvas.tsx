@@ -49,6 +49,7 @@ interface CanvasProps {
 interface DebugAPI {
   getCamera: () => { x: number; y: number; zoom: number }
   getWorldBounds: () => { minX: number; maxX: number; minY: number; maxY: number }
+  getCanvasDimensions: () => { width: number; height: number }
   fitToBounds: (bounds: { minX: number; maxX: number; minY: number; maxY: number }) => void
   setCamera: (x: number, y: number, zoom: number) => void
   renderOnce: () => Promise<void>
@@ -61,6 +62,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   const glRef = useRef<WebGLRenderingContext | null>(null)
   const rendererRef = useRef<PointRenderer | null>(null)
   const frameIdRef = useRef<number>(0)
+  const canvasDimsRef = useRef({ width: 800, height: 600, bufferWidth: 800, bufferHeight: 600 })
   const [fps, setFps] = useState(0)
   const [pointCount, setPointCount] = useState(0)
   const { camera, pan, zoom, getViewport, reset, setZoom } = useCamera()
@@ -75,10 +77,10 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   const lastMouseRef = useRef({ x: 0, y: 0 })
 
   // Load tiles based on viewport and zoom
-  // Memoize viewport to prevent infinite loop (prevents new object on every render)
+  // Use CSS dimensions for viewport calculation (consistent with pan)
   const viewport = useMemo(
-    () => getViewport(canvasRef.current?.width || 800, canvasRef.current?.height || 600),
-    [] // Empty dependency - canvas dimensions set on mount, viewport only recalculates if we add dimension tracking
+    () => getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height),
+    [] // Empty dependency - canvas dimensions set on mount
   )
   const { items: tileItems, tiles: loadedTiles } = useTileLoader(viewport, camera.zoom)
 
@@ -95,8 +97,27 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         y: camera.y,
         zoom: camera.zoom,
       }),
+      getCanvasDimensions: () => {
+        // Get the actual current canvas dimensions
+        const canvas = canvasRef.current
+        if (canvas) {
+          return {
+            width: canvas.clientWidth,
+            height: canvas.clientHeight,
+          }
+        }
+        return {
+          width: canvasDimsRef.current.width,
+          height: canvasDimsRef.current.height,
+        }
+      },
       getWorldBounds: () => {
-        const vp = getViewport(canvasRef.current?.width || 1280, canvasRef.current?.height || 720)
+        // Use actual current canvas dimensions
+        const canvas = canvasRef.current
+        const width = canvas?.clientWidth || canvasDimsRef.current.width
+        const height = canvas?.clientHeight || canvasDimsRef.current.height
+        
+        const vp = getViewport(width, height)
         return {
           minX: vp.x,
           maxX: vp.x + vp.width,
@@ -107,19 +128,36 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       fitToBounds: (bounds) => {
         const width = bounds.maxX - bounds.minX
         const height = bounds.maxY - bounds.minY
-        const canvasWidth = canvasRef.current?.width || 1280
-        const canvasHeight = canvasRef.current?.height || 720
+        const canvas = canvasRef.current
+        const canvasWidth = canvas?.clientWidth || canvasDimsRef.current.width
+        const canvasHeight = canvas?.clientHeight || canvasDimsRef.current.height
         const zoomX = canvasWidth / width
         const zoomY = canvasHeight / height
         const newZoom = Math.min(zoomX, zoomY)
         const centerX = (bounds.minX + bounds.maxX) / 2
         const centerY = (bounds.minY + bounds.maxY) / 2
+
+        // Use cameraRef to get current state for calculation
+        const currentCamera = cameraRef.current
+        const panDx = centerX - currentCamera.x
+        const panDy = centerY - currentCamera.y
+
         setZoom(newZoom)
-        pan(centerX - camera.x, centerY - camera.y)
+        // Schedule pan after zoom update with microtask
+        Promise.resolve().then(() => {
+          pan(panDx, panDy)
+        })
       },
       setCamera: (x, y, newZoom) => {
+        const currentCamera = cameraRef.current
+        const panDx = x - currentCamera.x
+        const panDy = y - currentCamera.y
+
         setZoom(newZoom)
-        pan(x - camera.x, y - camera.y)
+        // Schedule pan after zoom update
+        Promise.resolve().then(() => {
+          pan(panDx, panDy)
+        })
       },
       renderOnce: async () => {
         // Advance fake timers to trigger one frame
@@ -170,8 +208,20 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     // Resize handler
     const handleResize = () => {
       const dpr = window.devicePixelRatio || 1
-      canvas.width = canvas.clientWidth * dpr
-      canvas.height = canvas.clientHeight * dpr
+      const clientWidth = canvas.clientWidth
+      const clientHeight = canvas.clientHeight
+      
+      canvas.width = clientWidth * dpr
+      canvas.height = clientHeight * dpr
+      
+      // Track BOTH CSS and buffer dimensions
+      canvasDimsRef.current = {
+        width: clientWidth,      // CSS dimension (for camera/pan)
+        height: clientHeight,    // CSS dimension (for camera/pan)
+        bufferWidth: canvas.width,      // Buffer dimension (for WebGL)
+        bufferHeight: canvas.height,    // Buffer dimension (for WebGL)
+      }
+      
       gl.viewport(0, 0, canvas.width, canvas.height)
     }
 
@@ -214,9 +264,11 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
 
       const cam = cameraRef.current
       // Convert NDC mouse position to world space coordinates
-      // Use canvas buffer dimensions (not CSS dimensions) to match shader
-      const worldX = cam.x + (x * canvas.width) / (2 * cam.zoom)
-      const worldY = cam.y + (y * canvas.height) / (2 * cam.zoom)
+      // Use CSS dimensions since pan is in CSS pixels
+      const cssWidth = canvas.clientWidth
+      const cssHeight = canvas.clientHeight
+      const worldX = cam.x + (x * cssWidth) / (2 * cam.zoom)
+      const worldY = cam.y + (y * cssHeight) / (2 * cam.zoom)
 
       zoom(e.deltaY, worldX, worldY)
     }
@@ -251,9 +303,12 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       // Render points (use ref for latest camera state)
       if (rendererRef.current) {
         const cam = cameraRef.current
+        // Use buffer dimensions for rendering
+        const bufferWidth = canvasDimsRef.current.bufferWidth
+        const bufferHeight = canvasDimsRef.current.bufferHeight
         rendererRef.current.render(
-          canvas.width,
-          canvas.height,
+          bufferWidth,
+          bufferHeight,
           cam.x,
           cam.y,
           cam.zoom
@@ -263,8 +318,8 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       frameIdRef.current = requestAnimationFrame(render)
     }
 
-    // Notify viewport changes (debounced)
-    const viewport = getViewport(canvas.width, canvas.height)
+    // Notify viewport changes
+    const viewport = getViewport(canvas.clientWidth, canvas.clientHeight)
     notifyViewportChange(viewport)
 
     render()
@@ -335,3 +390,5 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     </div>
   )
 })
+
+Canvas.displayName = 'Canvas'

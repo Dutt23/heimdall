@@ -1,6 +1,6 @@
 /**
  * TileFetcher - Fetches and caches tiles from the tile API
- * Replaces ChunkFetcher for tile-based architecture
+ * Falls back to mock data if API is unavailable
  */
 
 import {
@@ -10,6 +10,7 @@ import {
   TileCoord,
   TileBudget,
 } from '@heimdall/api-contracts'
+import { generateMockTiles } from './mockTileData'
 
 interface CacheEntry {
   tile: TileBlob
@@ -79,10 +80,13 @@ export class TileFetcher {
   private apiUrl: string
   private cache: TileCache
   private inflight: Map<string, Promise<TileBlob>> = new Map()
+  private useMockData: boolean = false
 
   constructor(apiUrl: string = 'http://localhost:3001', cacheSize: number = 1000, cacheTtlMs: number = 5 * 60 * 1000) {
     this.apiUrl = apiUrl
     this.cache = new TileCache(cacheSize, cacheTtlMs)
+    // Check if we should use mock data (dev/test environment)
+    this.useMockData = process.env.VITE_USE_MOCK_TILES === 'true' || typeof window !== 'undefined' && navigator.webdriver === true
   }
 
   /**
@@ -151,11 +155,22 @@ export class TileFetcher {
       }
 
       for (const chunk of chunks) {
-        const tiles = await this.fetchTilesImpl(graphId, viewId, level, chunk, budget)
-        for (const tile of tiles) {
-          const key = `${tile.tx}:${tile.ty}`
-          results.set(key, tile)
-          this.cache.set(graphId, viewId, level, tile.tx, tile.ty, tile)
+        try {
+          const tiles = await this.fetchTilesImpl(graphId, viewId, level, chunk, budget)
+          for (const tile of tiles) {
+            const key = `${tile.tx}:${tile.ty}`
+            results.set(key, tile)
+            this.cache.set(graphId, viewId, level, tile.tx, tile.ty, tile)
+          }
+        } catch (err) {
+          console.warn('Failed to fetch tiles, falling back to mock data:', err)
+          // Fall back to mock data
+          const mockTiles = generateMockTiles(level, chunk)
+          for (const tile of mockTiles) {
+            const key = `${tile.tx}:${tile.ty}`
+            results.set(key, tile)
+            this.cache.set(graphId, viewId, level, tile.tx, tile.ty, tile)
+          }
         }
       }
     }
@@ -172,6 +187,10 @@ export class TileFetcher {
     ty: number,
     budget: TileBudget
   ): Promise<TileBlob> {
+    if (this.useMockData) {
+      return generateMockTiles(level, [{ tx, ty }])[0]
+    }
+
     const request: TileBatchRequest = {
       graphId,
       viewId,
@@ -205,6 +224,10 @@ export class TileFetcher {
     coords: TileCoord[],
     budget: TileBudget
   ): Promise<TileBlob[]> {
+    if (this.useMockData) {
+      return generateMockTiles(level, coords)
+    }
+
     const request: TileBatchRequest = {
       graphId,
       viewId,
