@@ -19,6 +19,7 @@ import React, { useEffect, useRef, useState, useImperativeHandle, useMemo } from
 import { useCamera, type Viewport } from '../hooks/useCamera'
 import { useDebounce } from '../hooks/useDebounce'
 import { useTileLoader } from '../hooks/useTileLoader'
+import { useViewportIndex } from '../hooks/useViewportIndex'
 import { PointRenderer, type Point } from '../renderer/PointRenderer'
 import { getNodeColor } from '../styling/nodeStyles'
 import { DebugOverlay } from './DebugOverlay'
@@ -55,6 +56,8 @@ interface DebugAPI {
   renderOnce: () => Promise<void>
   isStable: () => boolean
   getLoadedTiles: () => Map<string, any>
+  hitTest: (x: number, y: number) => { id: string; kind: string } | null
+  getWasmStats: () => { itemCount: number; queryTimeMs: number } | null
 }
 
 export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, ref) => {
@@ -83,6 +86,12 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     [] // Empty dependency - canvas dimensions set on mount
   )
   const { items: tileItems, tiles: loadedTiles } = useTileLoader(viewport, camera.zoom)
+
+  // Use WASM spatial index for viewport culling
+  const { visibleItems, hitTest: wasmHitTest, stats: wasmStats } = useViewportIndex(
+    tileItems,
+    viewport
+  )
 
   // Expose reset method to parent
   useImperativeHandle(ref, () => ({
@@ -116,7 +125,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         const canvas = canvasRef.current
         const width = canvas?.clientWidth || canvasDimsRef.current.width
         const height = canvas?.clientHeight || canvasDimsRef.current.height
-        
+
         const vp = getViewport(width, height)
         return {
           minX: vp.x,
@@ -171,6 +180,11 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         return true
       },
       getLoadedTiles: () => loadedTiles,
+      hitTest: (x, y) => {
+        const item = wasmHitTest(x, y)
+        return item ? { id: item.id, kind: item.kind } : null
+      },
+      getWasmStats: () => wasmStats,
     }
 
     // Expose on window for testing
@@ -183,7 +197,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         delete (window as any).__graph
       }
     }
-  }, [camera, setZoom, pan, getViewport, loadedTiles])
+  }, [camera, setZoom, pan, getViewport, loadedTiles, wasmHitTest, wasmStats])
 
   // Debounced viewport change notification
   const notifyViewportChange = useDebounce((viewport: Viewport) => {
@@ -340,23 +354,27 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     }
   }, []) // Empty deps - only run once on mount
 
-  // Update points when tile items change
+  // Update points when visible items change
+  // Note: Using WASM-filtered visibleItems instead of all tileItems for viewport culling
   useEffect(() => {
-    console.log('[Canvas] Tile items effect triggered, items.length:', tileItems?.length || 0, 'renderer exists:', !!rendererRef.current)
+    console.log('[Canvas] Visible items effect triggered, visibleItems.length:', visibleItems?.length || 0, 'totalItems:', tileItems?.length || 0, 'renderer exists:', !!rendererRef.current)
 
     if (!rendererRef.current) {
       console.warn('[Canvas] No renderer yet, skipping setPoints')
       return
     }
 
-    if (!tileItems || tileItems.length === 0) {
-      console.warn('[Canvas] No tile items loaded')
+    if (!visibleItems || visibleItems.length === 0) {
+      console.warn('[Canvas] No visible items to render')
+      rendererRef.current.setPoints([])
+      setPointCount(0)
       return
     }
 
-    // Convert tile items to points with colors based on item kind
+    // Convert VISIBLE tile items to points with colors based on item kind
     // PARTITION items are colored differently from NODE items
-    const points: Point[] = tileItems.map(item => {
+    // This reduces GPU workload by only uploading visible items
+    const points: Point[] = visibleItems.map(item => {
       const rawColor = item.kind === 'PARTITION' ? 'rgb(100, 150, 255)' : getNodeColor('default')
       return {
         x: item.x,
@@ -365,10 +383,10 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       }
     })
 
-    console.log('[Canvas] Setting', points.length, 'tile items as points')
+    console.log('[Canvas] Setting', points.length, 'visible items as points (culled from', tileItems?.length || 0, ')')
     rendererRef.current.setPoints(points)
     setPointCount(points.length)
-  }, [tileItems])
+  }, [visibleItems, tileItems?.length])
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>

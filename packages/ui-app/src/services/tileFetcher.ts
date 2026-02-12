@@ -86,7 +86,8 @@ export class TileFetcher {
     this.apiUrl = apiUrl
     this.cache = new TileCache(cacheSize, cacheTtlMs)
     // Check if we should use mock data (dev/test environment)
-    this.useMockData = process.env.VITE_USE_MOCK_TILES === 'true' || typeof window !== 'undefined' && navigator.webdriver === true
+    // Use import.meta.env for Vite instead of process.env
+    this.useMockData = import.meta.env.VITE_USE_MOCK_TILES === 'true' || (typeof window !== 'undefined' && navigator.webdriver === true)
   }
 
   /**

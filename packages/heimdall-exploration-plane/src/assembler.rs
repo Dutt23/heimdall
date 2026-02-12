@@ -4,9 +4,12 @@
 //! Per billion-arch-redesign.md §7.1 (Tile Builder Policy) and §7.2 (Top-K Selection)
 
 use anyhow::Result;
-use heimdall_core::{partition::partition_children, coords::{partition_coords, base_spacing}};
+use heimdall_core::{
+    partition::partition_children,
+    coords::{partition_coords, base_spacing},
+};
 use crate::storage::PartitionStore;
-use crate::types::{TileBudget, TileBlob, TileItem, AggEdge};
+use crate::types::{TileBudget, TileBlob, TileItem};
 
 /// Assembles tiles from partition data with budget constraints
 ///
@@ -56,7 +59,7 @@ impl TileAssembler {
             }
 
             // Get partition stats
-            let stats = match self.partition_store.get_summary(&partition_id_str).await? {
+            let _stats = match self.partition_store.get_summary(&partition_id_str).await? {
                 Some(s) => s,
                 None => continue, // Skip if no stats
             };
@@ -125,13 +128,52 @@ impl TileAssembler {
         })
     }
 
-    /// Find partitions that overlap with a tile (MVP version)
+    /// Find partitions that overlap with a tile
     ///
-    /// For MVP, this generates a small set of deterministic partition IDs
-    /// that might be in this tile. In production, this would use a spatial index.
-    fn find_partitions_in_tile(&self, _tx: u32, _ty: u32, _level: u8) -> Vec<String> {
-        // For now, return empty list - tests will explicitly add partition stats
-        vec![]
+    /// MVP Strategy (Phase 1):
+    /// - Enumerate root partitions (4 fixed seed values)
+    /// - Recursively explore children down to target level
+    /// - Return all partitions at target level
+    ///
+    /// In production (Phase 2+):
+    /// - Use spatial index to filter based on tile bounds
+    /// - Skip partitions that don't intersect tile
+    /// - Lazy-load partition discovery
+    fn find_partitions_in_tile(&self, _tx: u32, _ty: u32, level: u8) -> Vec<String> {
+        use heimdall_core::types::PartitionId;
+
+        // For MVP: enumerate all partitions at the target level
+        // by starting with root partitions and recursively exploring
+
+        // Root partition IDs - deterministic seed values chosen to be well-distributed
+        let root_ids = vec![
+            PartitionId(0x0001_0001_0001_0001),
+            PartitionId(0x0002_0002_0002_0002),
+            PartitionId(0x0003_0003_0003_0003),
+            PartitionId(0x0004_0004_0004_0004),
+        ];
+
+        // BFS to depth = level, collecting all partitions at target level
+        let mut result = Vec::new();
+        let mut current = root_ids;
+        let mut current_level = 0u8;
+
+        while current_level < level && !current.is_empty() {
+            let mut next = Vec::new();
+            for partition_id in current {
+                let children = partition_children(partition_id, current_level);
+                next.extend(children);
+            }
+            current = next;
+            current_level += 1;
+        }
+
+        // At target level, add all remaining partitions
+        for partition_id in current {
+            result.push(partition_id.0.to_string());
+        }
+
+        result
     }
 }
 

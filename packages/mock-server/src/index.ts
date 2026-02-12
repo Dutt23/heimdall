@@ -72,8 +72,8 @@ app.get<{
 
 const start = async () => {
   try {
-    await app.listen({ port: 3001, host: '127.0.0.1' });
-    console.log('Mock server running at http://localhost:3001');
+    await app.listen({ port: 4000, host: '127.0.0.1' });
+    console.log('Mock server running at http://localhost:4000');
   } catch (err) {
     app.log.error(err);
     process.exit(1);

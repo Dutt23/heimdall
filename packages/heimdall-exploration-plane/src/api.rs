@@ -19,12 +19,14 @@ use std::sync::Arc;
 
 use crate::storage::{TileStore, PartitionStore, InMemoryTileStore, InMemoryPartitionStore};
 use crate::types::{TileBatchRequest, TileBatchResponse, TileBlob};
+use crate::assembler::TileAssembler;
 
 /// Application state - shared across all handlers
 #[derive(Clone)]
 pub struct AppState {
     pub tile_store: Arc<dyn TileStore>,
     pub partition_store: Arc<dyn PartitionStore>,
+    pub tile_assembler: Arc<TileAssembler>,
 }
 
 /// API error response
@@ -57,32 +59,45 @@ async fn tiles_batch_get(
     State(state): State<AppState>,
     Json(req): Json<TileBatchRequest>,
 ) -> Result<Json<TileBatchResponse>, ApiError> {
-    // Placeholder implementation - will be fully implemented in Phase 1.3
-    // For now, return empty tiles
-
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| ApiError(anyhow::anyhow!("Time error: {}", e)))?
         .as_millis() as i64;
 
     let mut tiles = Vec::with_capacity(req.tiles.len());
+
     for tile_coord in req.tiles {
-        // Try to get tile from store
+        // Try to get tile from cache first
         if let Ok(Some(tile)) = state.tile_store
             .get_tile(&req.graph_id, &req.view_id, req.level, tile_coord.tx, tile_coord.ty)
             .await
         {
             tiles.push(tile);
         } else {
-            // Return empty tile if not in store
-            tiles.push(TileBlob {
-                level: req.level,
-                tx: tile_coord.tx,
-                ty: tile_coord.ty,
-                items: vec![],
-                agg_edges: vec![],
-                truncated: false,
-            });
+            // Assemble tile if not in cache
+            match state.tile_assembler
+                .assemble_tile(tile_coord.tx, tile_coord.ty, req.level, &req.budget)
+                .await
+            {
+                Ok(tile) => {
+                    // Cache the assembled tile
+                    let _ = state.tile_store
+                        .put_tile(&req.graph_id, &req.view_id, tile.clone())
+                        .await;
+                    tiles.push(tile);
+                }
+                Err(_e) => {
+                    // On error, return empty tile
+                    tiles.push(TileBlob {
+                        level: req.level,
+                        tx: tile_coord.tx,
+                        ty: tile_coord.ty,
+                        items: vec![],
+                        agg_edges: vec![],
+                        truncated: false,
+                    });
+                }
+            }
         }
     }
 
@@ -122,8 +137,12 @@ pub fn build_router(state: AppState) -> Router {
 
 /// Create default app state for testing
 pub fn create_default_state() -> AppState {
+    let partition_store = Arc::new(InMemoryPartitionStore::new());
+    let tile_assembler = Arc::new(TileAssembler::new(partition_store.clone()));
+
     AppState {
         tile_store: Arc::new(InMemoryTileStore::new()),
-        partition_store: Arc::new(InMemoryPartitionStore::new()),
+        partition_store,
+        tile_assembler,
     }
 }
