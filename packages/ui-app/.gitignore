@@ -1,0 +1,26 @@
+# Development documentation and examples
+internal/
+
+# Build outputs
+dist/
+build/
+
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Test outputs
+coverage/
+.nyc_output/
+
+# Playwright
+playwright-report/
+test-results/
