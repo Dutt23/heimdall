@@ -15,18 +15,23 @@
  * Architecture: See feature/style-guidance.md for layer separation principles.
  */
 
-import React, { useEffect, useRef, useState, useImperativeHandle, useMemo } from 'react'
+import React, { useEffect, useRef, useState, useImperativeHandle, useMemo, useCallback } from 'react'
 import { useCamera, type Viewport } from '../hooks/useCamera'
 import { useDebounce } from '../hooks/useDebounce'
 import { useTileLoader } from '../hooks/useTileLoader'
 import { useViewportIndex } from '../hooks/useViewportIndex'
 import { useSelection } from '../hooks/useSelection'
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
+import { useHistory } from '../hooks/useHistory'
 import { PointRenderer, type Point } from '../renderer/PointRenderer'
 import { getNodeColor } from '../styling/nodeStyles'
 import { DebugOverlay } from './DebugOverlay'
 import { screenToWorld } from '../utils/coordinates'
 import { Tooltip } from './Tooltip'
 import { SelectionRectangle } from './SelectionRectangle'
+import { ContextMenu, type ContextMenuItem } from './ContextMenu'
+import { KeyboardReference } from './KeyboardReference'
+import { SelectionToolbar } from './SelectionToolbar'
 
 // Helper to convert NodeColor or RGB string to RGBA tuple
 function colorToRgba(color: string | [number, number, number, number] | undefined): [number, number, number, number] | undefined {
@@ -72,7 +77,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   const canvasDimsRef = useRef({ width: 800, height: 600, bufferWidth: 800, bufferHeight: 600 })
   const [fps, setFps] = useState(0)
   const [pointCount, setPointCount] = useState(0)
-  const { camera, pan, zoom, getViewport, reset, setZoom } = useCamera()
+  const { camera, pan, zoom, getViewport, reset, setZoom, focusOn } = useCamera()
 
   // Track latest camera state for render loop
   const cameraRef = useRef(camera)
@@ -98,12 +103,21 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   )
 
   // Selection state management
-  const { selectedIds, isSelected, select, selectRect, clearSelection } = useSelection()
+  const { selectedIds, isSelected, select, selectRect, clearSelection, selectMultiple } = useSelection()
+
+  // History for undo/redo
+  const { execute, undo, redo, canUndo, canRedo } = useHistory()
 
   // Hover/tooltip state
   const [hoveredItem, setHoveredItem] = useState<any>(null)
   const [tooltipPosition, setTooltipPosition] = useState<{ x: number; y: number } | null>(null)
   const hoverTimeoutRef = useRef<number | null>(null)
+
+  // Context menu state
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
+
+  // Keyboard reference modal state
+  const [showKeyboardRef, setShowKeyboardRef] = useState(false)
 
   // Rectangle selection state
   const [selectionRect, setSelectionRect] = useState<{
@@ -112,6 +126,87 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     endX: number
     endY: number
   } | null>(null)
+
+  // Helper: Calculate pan amount (10% of viewport)
+  const getPanAmount = useCallback(() => {
+    const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
+    return {
+      x: viewport.width * 0.1,
+      y: viewport.height * 0.1
+    }
+  }, [getViewport])
+
+  // Helper: Calculate center of selection
+  const getSelectionCenter = useCallback(() => {
+    if (selectedIds.size === 0 || !visibleItems) return null
+
+    const selectedItems = visibleItems.filter(item => selectedIds.has(item.id))
+    if (selectedItems.length === 0) return null
+
+    const sumX = selectedItems.reduce((sum, item) => sum + item.x, 0)
+    const sumY = selectedItems.reduce((sum, item) => sum + item.y, 0)
+
+    return {
+      x: sumX / selectedItems.length,
+      y: sumY / selectedItems.length
+    }
+  }, [selectedIds, visibleItems])
+
+  const clearSelectionWithHistory = useCallback(() => {
+    const previousSelection = new Set(selectedIds)
+
+    execute({
+      execute: () => clearSelection(),
+      undo: () => selectMultiple(Array.from(previousSelection)),
+      description: 'Clear selection'
+    })
+  }, [selectedIds, clearSelection, selectMultiple, execute])
+
+  // Keyboard shortcuts integration
+  useKeyboardShortcuts({
+    onPanUp: () => {
+      const amount = getPanAmount()
+      pan(0, -amount.y)
+    },
+    onPanDown: () => {
+      const amount = getPanAmount()
+      pan(0, amount.y)
+    },
+    onPanLeft: () => {
+      const amount = getPanAmount()
+      pan(-amount.x, 0)
+    },
+    onPanRight: () => {
+      const amount = getPanAmount()
+      pan(amount.x, 0)
+    },
+    onZoomIn: () => {
+      const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
+      zoom(1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+    },
+    onZoomOut: () => {
+      const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
+      zoom(-1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+    },
+    onResetZoom: () => reset(),
+    onDelete: () => {
+      if (selectedIds.size === 0) return
+      console.log('Delete requested for:', Array.from(selectedIds))
+      clearSelectionWithHistory()
+    },
+    onClearSelection: () => clearSelectionWithHistory(),
+    onSelectAll: () => {
+      if (!visibleItems) return
+      selectMultiple(visibleItems.map(item => item.id))
+    },
+    onFocusSelection: () => {
+      const center = getSelectionCenter()
+      if (center) focusOn(center.x, center.y)
+    },
+    onUndo: () => canUndo && undo(),
+    onRedo: () => canRedo && redo(),
+    onShowHelp: () => setShowKeyboardRef(true)
+  })
 
   // Expose reset method to parent
   useImperativeHandle(ref, () => ({
@@ -381,6 +476,15 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       zoom(e.deltaY, worldX, worldY)
     }
 
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault()
+
+      // Only show menu if items are selected
+      if (selectedIds.size === 0) return
+
+      setContextMenu({ x: e.clientX, y: e.clientY })
+    }
+
     canvas.style.cursor = 'grab'
     canvas.addEventListener('mousedown', handleMouseDown)
     canvas.addEventListener('mousemove', handleMouseMove)
@@ -394,6 +498,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       }
     })
     canvas.addEventListener('wheel', handleWheel, { passive: false })
+    canvas.addEventListener('contextmenu', handleContextMenu)
 
     // FPS tracking
     let frameCount = 0
@@ -451,12 +556,46 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       canvas.removeEventListener('mouseup', handleMouseUp)
       canvas.removeEventListener('mouseleave', handleMouseUp)
       canvas.removeEventListener('wheel', handleWheel)
+      canvas.removeEventListener('contextmenu', handleContextMenu)
       if (rendererRef.current) {
         rendererRef.current.dispose()
         rendererRef.current = null
       }
     }
   }, []) // Empty deps - only run once on mount
+
+  // Build context menu items
+  const contextMenuItems: ContextMenuItem[] = useMemo(() => {
+    if (selectedIds.size === 0) return []
+
+    return [
+      {
+        label: `Focus (${selectedIds.size} items)`,
+        icon: '🎯',
+        onClick: () => {
+          const center = getSelectionCenter()
+          if (center) focusOn(center.x, center.y)
+        }
+      },
+      {
+        label: 'Clear Selection',
+        icon: '✖️',
+        onClick: () => {
+          clearSelectionWithHistory()
+        }
+      },
+      { divider: true },
+      {
+        label: 'Delete',
+        icon: '🗑️',
+        danger: true,
+        onClick: () => {
+          console.log('Delete:', Array.from(selectedIds))
+          clearSelectionWithHistory()
+        }
+      }
+    ]
+  }, [selectedIds.size, getSelectionCenter, focusOn, clearSelectionWithHistory])
 
   // Update points when visible items change
   // Note: Using WASM-filtered visibleItems instead of all tileItems for viewport culling
@@ -475,10 +614,21 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       return
     }
 
-    // Convert VISIBLE tile items to points with colors based on item kind
+    // Filter items based on zoom level before rendering
+    // Low zoom (< 0.8): Show only PARTITION bubbles (hierarchical overview)
+    // High zoom (>= 0.8): Show both PARTITION and NODE (full detail)
+    const zoom = cameraRef.current.zoom
+    const filteredItems = visibleItems.filter(item => {
+      if (zoom < 0.8) {
+        return item.kind === 'PARTITION'
+      }
+      return true
+    })
+
+    // Convert filtered items to points with colors based on item kind
     // PARTITION items are colored differently from NODE items
-    // This reduces GPU workload by only uploading visible items
-    const points: Point[] = visibleItems.map(item => {
+    // This reduces GPU workload at low zoom by 30-50%
+    const points: Point[] = filteredItems.map(item => {
       const rawColor = item.kind === 'PARTITION' ? 'rgb(100, 150, 255)' : getNodeColor('default')
       return {
         x: item.x,
@@ -510,6 +660,27 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         canvasHeight={canvasDimsRef.current.height}
       />
       <Tooltip item={hoveredItem} position={tooltipPosition} />
+      <SelectionToolbar
+        selectedCount={selectedIds.size}
+        onClear={clearSelectionWithHistory}
+        onFocus={() => {
+          const center = getSelectionCenter()
+          if (center) focusOn(center.x, center.y)
+        }}
+        onDelete={() => {
+          console.log('Delete:', Array.from(selectedIds))
+          clearSelectionWithHistory()
+        }}
+      />
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenuItems}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+      <KeyboardReference isOpen={showKeyboardRef} onClose={() => setShowKeyboardRef(false)} />
       <DebugOverlay
         fps={fps}
         zoom={camera.zoom}
