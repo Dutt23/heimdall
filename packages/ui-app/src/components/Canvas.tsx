@@ -437,14 +437,15 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       return {
         x: item.x,
         y: item.y,
-        color: colorToRgba(rawColor)
+        color: colorToRgba(rawColor),
+        isSelected: isSelected(item.id)
       }
     })
 
     console.log('[Canvas] Setting', points.length, 'visible items as points (culled from', tileItems?.length || 0, ')')
     rendererRef.current.setPoints(points)
     setPointCount(points.length)
-  }, [visibleItems, tileItems?.length])
+  }, [visibleItems, tileItems?.length, isSelected])
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
