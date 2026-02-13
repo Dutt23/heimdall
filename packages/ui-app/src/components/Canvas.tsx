@@ -346,10 +346,17 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       const dpr = window.devicePixelRatio || 1
       const clientWidth = canvas.clientWidth
       const clientHeight = canvas.clientHeight
-      
+
+      console.log('[Canvas] handleResize:', { clientWidth, clientHeight, dpr })
+
+      if (clientWidth === 0 || clientHeight === 0) {
+        console.warn('[Canvas] Canvas has zero dimensions, skipping resize')
+        return
+      }
+
       canvas.width = clientWidth * dpr
       canvas.height = clientHeight * dpr
-      
+
       // Track BOTH CSS and buffer dimensions
       canvasDimsRef.current = {
         width: clientWidth,      // CSS dimension (for camera/pan)
@@ -357,7 +364,9 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         bufferWidth: canvas.width,      // Buffer dimension (for WebGL)
         bufferHeight: canvas.height,    // Buffer dimension (for WebGL)
       }
-      
+
+      console.log('[Canvas] Canvas dimensions set:', canvasDimsRef.current)
+
       gl.viewport(0, 0, canvas.width, canvas.height)
     }
 
@@ -365,9 +374,10 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     window.addEventListener('resize', handleResize)
 
     // Create renderer
+    console.log('[Canvas] Creating PointRenderer with WebGL context...')
     const renderer = new PointRenderer(gl)
     rendererRef.current = renderer
-    console.log('[Canvas] Renderer created')
+    console.log('[Canvas] Renderer created successfully')
 
     // Mouse event handlers
     const handleMouseDown = (e: MouseEvent) => {
