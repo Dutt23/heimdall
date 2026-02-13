@@ -36,22 +36,17 @@ interface ViewportCalculator {
 // Lazy load WASM module dynamically to avoid blocking if not available
 async function loadWasmModule(): Promise<{ ViewportCalculator: any } | null> {
   try {
-    console.log('[useViewportIndex] Loading viewport-wasm module...')
     const module = await import('viewport-wasm')
-    console.log('[useViewportIndex] Module imported, exports:', Object.keys(module))
 
     // Initialize WASM module before using it
     if (module.default) {
-      console.log('[useViewportIndex] Calling default export (WASM init)...')
       try {
         await module.default()
-        console.log('[useViewportIndex] WASM module initialized successfully')
       } catch (initError) {
         console.error('[useViewportIndex] WASM init function failed:', initError)
         return null
       }
     } else {
-      console.warn('[useViewportIndex] No default export (init function) found in module')
     }
 
     if (!module.ViewportCalculator) {
@@ -59,7 +54,6 @@ async function loadWasmModule(): Promise<{ ViewportCalculator: any } | null> {
       return null
     }
 
-    console.log('[useViewportIndex] Module ready for use')
     return module
   } catch (error) {
     console.error('[useViewportIndex] Failed to load WASM module:', error)
@@ -97,11 +91,9 @@ export function useViewportIndex(
 
     const initWasm = async () => {
       try {
-        console.log('[useViewportIndex] Starting WASM initialization...')
         const wasmModule = await loadWasmModule()
 
         if (!mounted) {
-          console.log('[useViewportIndex] Component unmounted, skipping initialization')
           return
         }
 
@@ -112,14 +104,11 @@ export function useViewportIndex(
         }
 
         if (wasmRef.current) {
-          console.log('[useViewportIndex] WASM already initialized')
           return
         }
 
-        console.log('[useViewportIndex] Creating ViewportCalculator instance...')
         wasmRef.current = new wasmModule.ViewportCalculator()
         isInitializedRef.current = true
-        console.log('[useViewportIndex] WASM ViewportCalculator initialized successfully')
       } catch (error) {
         console.error('[useViewportIndex] Failed to initialize WASM:', error)
         isInitializedRef.current = false
@@ -169,7 +158,6 @@ export function useViewportIndex(
       if (insertError) {
         console.error('[useViewportIndex] WASM insert error:', insertError)
       } else {
-        console.log(`[useViewportIndex] Inserted ${tileItems.length} items into WASM index`)
       }
     } catch (error) {
       console.error('[useViewportIndex] Failed to insert items:', error)

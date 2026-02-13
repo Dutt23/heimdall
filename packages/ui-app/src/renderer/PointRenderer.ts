@@ -36,7 +36,6 @@ export class PointRenderer {
 
   constructor(gl: WebGLRenderingContext) {
     this.gl = gl
-    console.log('[PointRenderer] Initializing with WebGL context:', gl ? 'valid' : 'invalid')
     this.initialize()
   }
 
@@ -94,7 +93,6 @@ export class PointRenderer {
     `
 
     // Compile shaders
-    console.log('[PointRenderer] Compiling shaders...')
     const vertexShader = this.compileShader(gl.VERTEX_SHADER, vertexShaderSource)
     const fragmentShader = this.compileShader(gl.FRAGMENT_SHADER, fragmentShaderSource)
 
@@ -102,7 +100,6 @@ export class PointRenderer {
       console.error('[PointRenderer] Failed to compile shaders')
       return
     }
-    console.log('[PointRenderer] Shaders compiled successfully')
 
     // Create program
     const program = gl.createProgram()
@@ -118,17 +115,11 @@ export class PointRenderer {
     }
 
     this.program = program
-    console.log('[PointRenderer] Program linked successfully')
 
     // Create buffers
     this.positionBuffer = gl.createBuffer()
     this.colorBuffer = gl.createBuffer()
     this.selectionBuffer = gl.createBuffer()
-    console.log('[PointRenderer] Buffers created:', {
-      position: !!this.positionBuffer,
-      color: !!this.colorBuffer,
-      selection: !!this.selectionBuffer
-    })
   }
 
   private compileShader(type: number, source: string): WebGLShader | null {
@@ -166,13 +157,6 @@ export class PointRenderer {
       colors.push(...color)
       selection.push(point.isSelected ? 1.0 : 0.0)
     }
-
-    console.log('[PointRenderer] setPoints:', {
-      pointCount: points.length,
-      hasPositions: positions.length > 0,
-      sampleColor: points[0]?.color,
-      samplePosition: [points[0]?.x, points[0]?.y]
-    })
 
     // Upload position data
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer)
@@ -226,8 +210,6 @@ export class PointRenderer {
     gl.uniform2f(cameraLoc, cameraX, cameraY)
     gl.uniform1f(zoomLoc, zoom)
 
-    console.log('[PointRenderer] Uniforms set:', { width, height, cameraX, cameraY, zoom })
-
     // Bind position buffer
     const positionLoc = gl.getAttribLocation(this.program, 'a_position')
     if (positionLoc === -1) {
@@ -259,7 +241,6 @@ export class PointRenderer {
     gl.vertexAttribPointer(selectedLoc, 1, gl.FLOAT, false, 0, 0)
 
     // Draw points
-    console.log('[PointRenderer] Drawing', this.pointCount, 'points')
     gl.drawArrays(gl.POINTS, 0, this.pointCount)
 
     // Check for errors after drawing

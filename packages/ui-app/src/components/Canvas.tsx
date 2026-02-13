@@ -198,7 +198,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     onResetZoom: () => reset(),
     onDelete: () => {
       if (selectedIds.size === 0) return
-      console.log('Delete requested for:', Array.from(selectedIds))
       clearSelectionWithHistory()
     },
     onClearSelection: () => clearSelectionWithHistory(),
@@ -329,7 +328,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   }, 100)
 
   useEffect(() => {
-    console.log('[Canvas] Main effect triggered - initializing WebGL and renderer')
     const canvas = canvasRef.current
     if (!canvas) return
 
@@ -347,10 +345,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       const clientWidth = canvas.clientWidth
       const clientHeight = canvas.clientHeight
 
-      console.log('[Canvas] handleResize:', { clientWidth, clientHeight, dpr })
-
       if (clientWidth === 0 || clientHeight === 0) {
-        console.warn('[Canvas] Canvas has zero dimensions, skipping resize')
         return
       }
 
@@ -365,8 +360,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         bufferHeight: canvas.height,    // Buffer dimension (for WebGL)
       }
 
-      console.log('[Canvas] Canvas dimensions set:', canvasDimsRef.current)
-
       gl.viewport(0, 0, canvas.width, canvas.height)
     }
 
@@ -374,10 +367,8 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     window.addEventListener('resize', handleResize)
 
     // Create renderer
-    console.log('[Canvas] Creating PointRenderer with WebGL context...')
     const renderer = new PointRenderer(gl)
     rendererRef.current = renderer
-    console.log('[Canvas] Renderer created successfully')
 
     // Mouse event handlers
     const handleMouseDown = (e: MouseEvent) => {
@@ -558,7 +549,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     render()
 
     return () => {
-      console.log('[Canvas] Cleanup - disposing renderer')
       cancelAnimationFrame(frameIdRef.current)
       if (hoverTimeoutRef.current) {
         clearTimeout(hoverTimeoutRef.current)
@@ -603,7 +593,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         icon: '🗑️',
         danger: true,
         onClick: () => {
-          console.log('Delete:', Array.from(selectedIds))
           clearSelectionWithHistory()
         }
       }
@@ -613,15 +602,11 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   // Update points when visible items change
   // Note: Using WASM-filtered visibleItems instead of all tileItems for viewport culling
   useEffect(() => {
-    console.log('[Canvas] Visible items effect triggered, visibleItems.length:', visibleItems?.length || 0, 'totalItems:', tileItems?.length || 0, 'renderer exists:', !!rendererRef.current)
-
     if (!rendererRef.current) {
-      console.warn('[Canvas] No renderer yet, skipping setPoints')
       return
     }
 
     if (!visibleItems || visibleItems.length === 0) {
-      console.warn('[Canvas] No visible items to render')
       rendererRef.current.setPoints([])
       setPointCount(0)
       return
@@ -651,7 +636,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       }
     })
 
-    console.log('[Canvas] Setting', points.length, 'visible items as points (culled from', tileItems?.length || 0, ')')
     rendererRef.current.setPoints(points)
     setPointCount(points.length)
   }, [visibleItems, tileItems?.length, isSelected])
@@ -681,7 +665,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
           if (center) focusOn(center.x, center.y)
         }}
         onDelete={() => {
-          console.log('Delete:', Array.from(selectedIds))
           clearSelectionWithHistory()
         }}
       />
