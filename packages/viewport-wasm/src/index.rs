@@ -152,6 +152,12 @@ impl LoadedItemsIndex {
 
         let last_index = self.ids.len() - 1;
 
+        // Get the grid cell of the item being removed BEFORE modifying arrays
+        let (remove_cell_x, remove_cell_y) = self.world_to_cell(
+            self.x_coords[index],
+            self.y_coords[index],
+        );
+
         if index != last_index {
             // Swap with last element
             let last_id = self.ids[last_index];
@@ -184,15 +190,11 @@ impl LoadedItemsIndex {
         self.radii.pop();
         self.kinds.pop();
 
-        // Remove from grid
-        let (cell_x, cell_y) = self.world_to_cell(
-            self.x_coords.get(index).copied().unwrap_or(0.0),
-            self.y_coords.get(index).copied().unwrap_or(0.0),
-        );
-        if let Some(cell_indices) = self.grid.get_mut(&(cell_x, cell_y)) {
-            cell_indices.retain(|&i| i != last_index);
+        // Remove from grid at the original item's location
+        if let Some(cell_indices) = self.grid.get_mut(&(remove_cell_x, remove_cell_y)) {
+            cell_indices.retain(|&i| i != index);
             if cell_indices.is_empty() {
-                self.grid.remove(&(cell_x, cell_y));
+                self.grid.remove(&(remove_cell_x, remove_cell_y));
             }
         }
 

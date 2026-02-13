@@ -2018,6 +2018,225 @@ EOF
 - Verify no other processes are using port 5002
 - Cold vs warm cache differences are normal
 
+## 🔍 Implementation Verification & Issue Detection (MANDATORY)
+
+**CRITICAL RULE: After ANY implementation, automatically verify correctness and scan for issues WITHOUT ASKING FOR HELP.**
+
+This section defines how to autonomously validate implementations and identify problems before surfacing them to the user.
+
+### Post-Implementation Verification Checklist
+
+After completing code changes, ALWAYS execute these checks in order:
+
+#### Phase 1: Immediate Verification (< 2 minutes)
+```
+1. ✅ Compilation Check
+   Task(Bash, haiku, "Build all affected packages")
+   - Reports: TypeScript errors, lint warnings, compilation failures
+   - Action: Fix immediately before proceeding
+
+2. ✅ Test Execution
+   Task(Bash, haiku, "Run all test suites (unit + integration)")
+   - Reports: Test pass rate, failures, timeouts
+   - Action: Fix failing tests immediately
+
+3. ✅ Build Verification
+   Task(Bash, haiku, "Run full production build")
+   - Reports: Build size, warnings, bundle analysis
+   - Action: Investigate oversized bundles
+
+4. ✅ Type Safety
+   Task(Bash, haiku, "Run TypeScript strict type checking")
+   - Reports: Type errors, unsafe anys
+   - Action: Fix type issues immediately
+```
+
+#### Phase 2: Runtime Diagnostics (< 5 minutes)
+Only run if Phase 1 passes. These check if code actually works:
+
+```
+1. ✅ Dependency Resolution
+   Task(Bash, haiku, "Verify all imports resolve")
+   - Check: Import paths, package.json entries, symlinks
+   - Action: Fix missing or incorrect imports
+
+2. ✅ API Endpoint Testing
+   Task(Bash, haiku, "Test all new API endpoints with curl")
+   - Check: HTTP status, response format, error handling
+   - Action: Fix endpoint issues
+
+3. ✅ Integration Testing
+   Task(Bash, haiku, "Run end-to-end feature tests")
+   - Check: Feature works across components
+   - Action: Fix integration gaps
+
+4. ✅ Performance Baseline
+   Task(Bash, haiku, "Measure key performance metrics")
+   - Check: Build time, bundle size, runtime metrics
+   - Action: Optimize if metrics degrade
+```
+
+#### Phase 3: Issue Scanning (< 10 minutes)
+Only run if Phase 1-2 pass. Proactively identify problems:
+
+```
+1. ✅ Error Log Analysis
+   Task(Bash, haiku, "Run feature and check for errors in console logs")
+   - Pattern: "RuntimeError:", "TypeError:", "Failed to load"
+   - Action: Launch Explore agent to diagnose
+
+2. ✅ Memory/Resource Leaks
+   Task(Bash, haiku, "Check for common leak patterns in code")
+   - Pattern: Unreleased refs, unclosed connections, circular deps
+   - Action: Fix identified leaks
+
+3. ✅ Security Scanning
+   Task(Bash, haiku, "Scan for common security issues")
+   - Pattern: SQL injection, XSS, CSRF, hardcoded secrets
+   - Action: Fix security issues immediately
+
+4. ✅ Unused Code Detection
+   Task(Bash, haiku, "Find unreachable or unused code")
+   - Pattern: Dead code, unused imports, unused variables
+   - Action: Remove or document why kept
+```
+
+### Autonomous Issue Resolution Framework
+
+**DO NOT surface issues to user without attempting to fix them first.**
+
+When a problem is detected, execute this decision tree:
+
+```
+Issue Detected?
+├─ Compilation Error
+│  └─ YES → Fix immediately (edit source, rebuild, re-test)
+│
+├─ Test Failure
+│  ├─ Known Pattern? (e.g., async timeout)
+│  │  └─ YES → Apply known fix
+│  └─ Unknown? → Spawn Bash diagnostic agent
+│
+├─ Runtime Error (e.g., "RuntimeError: unreachable")
+│  └─ Spawn Explore agent:
+│     Task(Explore, haiku, "Analyze error and find root cause")
+│     → Then fix identified issue → Re-test
+│
+├─ Performance Degradation
+│  ├─ > 20% regression? → Investigate + optimize
+│  └─ < 20%? → Document in code comment
+│
+├─ Type/Lint Warnings
+│  └─ Fix immediately (warnings are bugs in disguise)
+│
+└─ Integration Failure
+   └─ Spawn parallel diagnostics:
+      Task(Explore, "Check component integration points")
+      Task(Bash, "Test individual modules")
+      → Identify mismatch → Fix
+```
+
+### When to Launch Diagnostic Agents
+
+**MANDATORY AGENT LAUNCHES:**
+
+1. **After EVERY compile** if errors detected:
+   ```python
+   Task(Bash, haiku,
+        prompt="Compile package X and report ALL errors with line numbers")
+   ```
+
+2. **After EVERY test run** if failures detected:
+   ```python
+   Task(Bash, haiku,
+        prompt="Run tests for package X, report failures and error messages")
+   ```
+
+3. **After EVERY feature implementation**:
+   ```python
+   Task(Bash, haiku,
+        prompt="Run full integration test: start mock server, load app on :3000, verify feature works")
+   ```
+
+4. **When encountering runtime errors** (e.g., WASM issues):
+   ```python
+   Task(Explore, haiku,
+        prompt="Analyze error [error_message] and identify root cause in code")
+   Task(Bash, haiku,
+        prompt="Rebuild affected component and verify fix resolves error")
+   ```
+
+5. **When code quality drops**:
+   ```python
+   Task(Bash, haiku,
+        prompt="Scan codebase for: unused variables, dead code, type errors, lint warnings")
+   ```
+
+### Issue Detection Patterns
+
+**Know these error patterns and what they mean:**
+
+| Error Pattern | Meaning | Typical Fix |
+|---------------|---------|-----------|
+| `CompileError: expected magic word 00 61 73 6d, found 3c 21 64 6f` | WASM binary not loaded (got HTML instead) | Rebuild WASM, refresh symlinks, configure MIME type |
+| `RuntimeError: unreachable` | WASM code hit panic/unreachable code | Review Rust logic, check input validation |
+| `TypeError: Cannot read property 'x' of undefined` | Data structure mismatch | Check type definitions, API contracts |
+| `Failed to load module` | Import path wrong or file missing | Fix import paths, rebuild packages |
+| `Port already in use` | Server already running | Kill existing process or change port |
+| `ENOTDIR: not a directory` | File path points to wrong location | Check symlinks, verify node_modules structure |
+
+### Comprehensive Post-Implementation Report Template
+
+After completing implementation, generate this report AUTOMATICALLY:
+
+```markdown
+## Implementation Verification Report
+
+### Build Status
+- ✅/❌ TypeScript compilation
+- ✅/❌ Test suite (X/Y tests pass)
+- ✅/❌ Production build
+- ✅/❌ Type checking (zero errors: YES/NO)
+
+### Runtime Status
+- ✅/❌ Dependency resolution
+- ✅/❌ API endpoints functional
+- ✅/❌ Integration tests pass
+- ✅/❌ Performance baseline
+
+### Issues Found & Status
+- Issue 1: [description] → Status: FIXED/INVESTIGATING/BLOCKA
+- Issue 2: [description] → Status: FIXED/INVESTIGATING/BLOCKED
+- ...
+
+### Risk Assessment
+- 🟢 GREEN: No issues, ready for use
+- 🟡 YELLOW: Minor issues found and fixed, proceed with caution
+- 🔴 RED: Critical issues remain, DO NOT USE
+
+### Recommendations
+- [Action item 1]
+- [Action item 2]
+```
+
+### Critical Rules
+
+**NEVER:**
+- ❌ Tell user about errors without attempting to fix them
+- ❌ Skip compilation checks to save time
+- ❌ Deploy untested code
+- ❌ Ignore test failures as "known issues"
+- ❌ Push broken code to git
+
+**ALWAYS:**
+- ✅ Run full verification after ANY code change
+- ✅ Fix issues autonomously when possible
+- ✅ Launch diagnostic agents when stuck
+- ✅ Document what you tried and what worked
+- ✅ Only surface critical blocking issues to user
+
+---
+
 ### Quick Reference
 
 **Port Numbers:**
