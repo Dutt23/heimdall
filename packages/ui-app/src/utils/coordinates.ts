@@ -8,7 +8,7 @@
  * Used for converting mouse events to world coordinates for hit testing.
  */
 
-import type { Camera } from '../hooks/useCamera'
+import type { CameraState } from '../hooks/useCamera'
 
 /**
  * Convert screen coordinates to world coordinates
@@ -22,7 +22,7 @@ import type { Camera } from '../hooks/useCamera'
 export function screenToWorld(
   clientX: number,
   clientY: number,
-  camera: Camera,
+  camera: CameraState,
   canvasRect: DOMRect
 ): [number, number] {
   // Convert client coordinates to canvas-relative coordinates
@@ -52,7 +52,7 @@ export function screenToWorld(
 export function worldToScreen(
   worldX: number,
   worldY: number,
-  camera: Camera,
+  camera: CameraState,
   canvasRect: DOMRect
 ): [number, number] {
   // Convert world to canvas-relative normalized coordinates

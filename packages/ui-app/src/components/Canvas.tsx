@@ -385,8 +385,8 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     canvas.addEventListener('mousedown', handleMouseDown)
     canvas.addEventListener('mousemove', handleMouseMove)
     canvas.addEventListener('mouseup', handleMouseUp)
-    canvas.addEventListener('mouseleave', () => {
-      handleMouseUp()
+    canvas.addEventListener('mouseleave', (e: Event) => {
+      handleMouseUp(e as MouseEvent)
       setHoveredItem(null)
       setTooltipPosition(null)
       if (hoverTimeoutRef.current) {

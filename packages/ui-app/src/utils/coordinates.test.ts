@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { screenToWorld, worldToScreen } from './coordinates'
-import type { Camera } from '../hooks/useCamera'
+import type { CameraState } from '../hooks/useCamera'
 
 // Helper to create mock DOMRect
 function mockCanvasRect(width: number, height: number, left: number = 0, top: number = 0): DOMRect {
@@ -20,7 +20,7 @@ function mockCanvasRect(width: number, height: number, left: number = 0, top: nu
 describe('coordinate utilities', () => {
   describe('screenToWorld', () => {
     it('converts center screen coordinates to center world coordinates at zoom 1x', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [worldX, worldY] = screenToWorld(400, 300, camera, canvasRect)
@@ -30,7 +30,7 @@ describe('coordinate utilities', () => {
     })
 
     it('converts top-left screen coordinates correctly at zoom 1x', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [worldX, worldY] = screenToWorld(0, 0, camera, canvasRect)
@@ -40,7 +40,7 @@ describe('coordinate utilities', () => {
     })
 
     it('converts bottom-right screen coordinates correctly at zoom 1x', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [worldX, worldY] = screenToWorld(800, 600, camera, canvasRect)
@@ -50,7 +50,7 @@ describe('coordinate utilities', () => {
     })
 
     it('respects camera pan offset', () => {
-      const camera: Camera = { x: 100, y: 50, zoom: 1 }
+      const camera: CameraState = { x: 100, y: 50, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [worldX, worldY] = screenToWorld(400, 300, camera, canvasRect)
@@ -60,7 +60,7 @@ describe('coordinate utilities', () => {
     })
 
     it('respects camera zoom (zoom in)', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 2 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 2 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [worldX, worldY] = screenToWorld(400, 300, camera, canvasRect)
@@ -71,7 +71,7 @@ describe('coordinate utilities', () => {
     })
 
     it('respects camera zoom (zoom out)', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 0.5 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 0.5 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [worldX, worldY] = screenToWorld(400, 300, camera, canvasRect)
@@ -82,7 +82,7 @@ describe('coordinate utilities', () => {
     })
 
     it('respects canvas offset (getBoundingClientRect position)', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600, 100, 50)
 
       // Screen coordinates 500, 350 = canvas coordinates 400, 300
@@ -93,7 +93,7 @@ describe('coordinate utilities', () => {
     })
 
     it('combines zoom and pan correctly', () => {
-      const camera: Camera = { x: 1000, y: 500, zoom: 2 }
+      const camera: CameraState = { x: 1000, y: 500, zoom: 2 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [worldX, worldY] = screenToWorld(400, 300, camera, canvasRect)
@@ -105,7 +105,7 @@ describe('coordinate utilities', () => {
 
   describe('worldToScreen', () => {
     it('converts center world coordinates to center screen at zoom 1x', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [screenX, screenY] = worldToScreen(0, 0, camera, canvasRect)
@@ -115,7 +115,7 @@ describe('coordinate utilities', () => {
     })
 
     it('converts corner world coordinates correctly at zoom 1x', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [screenX1, screenY1] = worldToScreen(-400, -300, camera, canvasRect)
@@ -128,7 +128,7 @@ describe('coordinate utilities', () => {
     })
 
     it('respects camera pan', () => {
-      const camera: Camera = { x: 100, y: 50, zoom: 1 }
+      const camera: CameraState = { x: 100, y: 50, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [screenX, screenY] = worldToScreen(100, 50, camera, canvasRect)
@@ -138,7 +138,7 @@ describe('coordinate utilities', () => {
     })
 
     it('respects zoom', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 2 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 2 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const [screenX, screenY] = worldToScreen(200, 150, camera, canvasRect)
@@ -148,7 +148,7 @@ describe('coordinate utilities', () => {
     })
 
     it('respects canvas offset', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600, 100, 50)
 
       const [screenX, screenY] = worldToScreen(0, 0, camera, canvasRect)
@@ -160,7 +160,7 @@ describe('coordinate utilities', () => {
 
   describe('roundtrip conversions', () => {
     it('converts screen -> world -> screen identity', () => {
-      const camera: Camera = { x: 0, y: 0, zoom: 1 }
+      const camera: CameraState = { x: 0, y: 0, zoom: 1 }
       const canvasRect = mockCanvasRect(800, 600)
 
       const originalScreen = [400, 300]
@@ -173,7 +173,7 @@ describe('coordinate utilities', () => {
 
     it('roundtrip preserves coordinates at various zoom levels', () => {
       const canvas = mockCanvasRect(800, 600)
-      const testCases: Camera[] = [
+      const testCases: CameraState[] = [
         { x: 0, y: 0, zoom: 0.5 },
         { x: 0, y: 0, zoom: 1 },
         { x: 0, y: 0, zoom: 2 },
@@ -191,7 +191,7 @@ describe('coordinate utilities', () => {
     })
 
     it('roundtrip works at various screen positions', () => {
-      const camera: Camera = { x: 500, y: 250, zoom: 1.5 }
+      const camera: CameraState = { x: 500, y: 250, zoom: 1.5 }
       const canvas = mockCanvasRect(800, 600, 50, 75)
 
       const testPositions = [

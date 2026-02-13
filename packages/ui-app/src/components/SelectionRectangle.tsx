@@ -6,7 +6,7 @@
  */
 
 import React from 'react'
-import type { Camera } from '../hooks/useCamera'
+import type { CameraState } from '../hooks/useCamera'
 
 export interface SelectionRectangleProps {
   rect: {
@@ -15,7 +15,7 @@ export interface SelectionRectangleProps {
     endX: number
     endY: number
   } | null
-  camera: Camera
+  camera: CameraState
   canvasWidth: number
   canvasHeight: number
 }
