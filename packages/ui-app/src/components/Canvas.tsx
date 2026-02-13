@@ -33,19 +33,24 @@ import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { KeyboardReference } from './KeyboardReference'
 import { SelectionToolbar } from './SelectionToolbar'
 
-// Helper to convert NodeColor or RGB string to RGBA tuple
+// Helper to convert NodeColor or RGB string to RGBA tuple (normalized to 0.0-1.0)
 function colorToRgba(color: string | [number, number, number, number] | undefined): [number, number, number, number] | undefined {
   if (!color) return undefined
   if (Array.isArray(color)) return color
 
-  // Parse rgb(r, g, b) string
+  // Parse rgb(r, g, b) string and normalize to 0.0-1.0
   const match = color.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/)
   if (match) {
-    return [parseInt(match[1]), parseInt(match[2]), parseInt(match[3]), 255]
+    return [
+      parseInt(match[1]) / 255,
+      parseInt(match[2]) / 255,
+      parseInt(match[3]) / 255,
+      1.0
+    ]
   }
 
-  // Default fallback
-  return [200, 200, 200, 255]
+  // Default fallback (light gray)
+  return [200/255, 200/255, 200/255, 1.0]
 }
 
 interface CanvasProps {
