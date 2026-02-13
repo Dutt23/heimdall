@@ -20,9 +20,12 @@ import { useCamera, type Viewport } from '../hooks/useCamera'
 import { useDebounce } from '../hooks/useDebounce'
 import { useTileLoader } from '../hooks/useTileLoader'
 import { useViewportIndex } from '../hooks/useViewportIndex'
+import { useSelection } from '../hooks/useSelection'
 import { PointRenderer, type Point } from '../renderer/PointRenderer'
 import { getNodeColor } from '../styling/nodeStyles'
 import { DebugOverlay } from './DebugOverlay'
+import { screenToWorld } from '../utils/coordinates'
+import { Tooltip } from './Tooltip'
 
 // Helper to convert NodeColor or RGB string to RGBA tuple
 function colorToRgba(color: string | [number, number, number, number] | undefined): [number, number, number, number] | undefined {
@@ -92,6 +95,14 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     tileItems,
     viewport
   )
+
+  // Selection state management
+  const { selectedIds, isSelected, select, clearSelection } = useSelection()
+
+  // Hover/tooltip state
+  const [hoveredItem, setHoveredItem] = useState<any>(null)
+  const [tooltipPosition, setTooltipPosition] = useState<{ x: number; y: number } | null>(null)
+  const hoverTimeoutRef = useRef<number | null>(null)
 
   // Expose reset method to parent
   useImperativeHandle(ref, () => ({
@@ -197,7 +208,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         delete (window as any).__graph
       }
     }
-  }, [camera, setZoom, pan, getViewport, loadedTiles, wasmHitTest, wasmStats])
+  }, [camera, setZoom, pan, getViewport, loadedTiles, wasmHitTest, wasmStats, selectedIds, select, clearSelection])
 
   // Debounced viewport change notification
   const notifyViewportChange = useDebounce((viewport: Viewport) => {
@@ -247,8 +258,12 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     rendererRef.current = renderer
     console.log('[Canvas] Renderer created')
 
+    // Track click start position to distinguish from drag (5px threshold)
+    const clickStartRef = useRef<{ x: number; y: number } | null>(null)
+
     // Mouse event handlers
     const handleMouseDown = (e: MouseEvent) => {
+      clickStartRef.current = { x: e.clientX, y: e.clientY }
       isDraggingRef.current = true
       lastMouseRef.current = { x: e.clientX, y: e.clientY }
       canvas.style.cursor = 'grabbing'
@@ -262,11 +277,44 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       lastMouseRef.current = { x: e.clientX, y: e.clientY }
 
       pan(-dx, -dy)
+
+      // Hover tooltips during hover (not dragging)
+      if (hoverTimeoutRef.current) {
+        clearTimeout(hoverTimeoutRef.current)
+      }
+      hoverTimeoutRef.current = window.setTimeout(() => {
+        if (!isDraggingRef.current && canvasRef.current) {
+          const [worldX, worldY] = screenToWorld(e.clientX, e.clientY, cameraRef.current, canvas.getBoundingClientRect())
+          const hitItem = wasmHitTest(worldX, worldY)
+          setHoveredItem(hitItem)
+          setTooltipPosition(hitItem ? { x: e.clientX, y: e.clientY } : null)
+        }
+      }, 100)
     }
 
-    const handleMouseUp = () => {
+    const handleMouseUp = (e: MouseEvent) => {
       isDraggingRef.current = false
       canvas.style.cursor = 'grab'
+
+      // Check if this was a click (mouse didn't move much)
+      if (clickStartRef.current) {
+        const dx = e.clientX - clickStartRef.current.x
+        const dy = e.clientY - clickStartRef.current.y
+        const dragDistance = Math.sqrt(dx * dx + dy * dy)
+
+        if (dragDistance < 5) {
+          // This is a click, not a drag
+          const [worldX, worldY] = screenToWorld(e.clientX, e.clientY, cameraRef.current, canvas.getBoundingClientRect())
+          const hitItem = wasmHitTest(worldX, worldY)
+
+          if (hitItem) {
+            select(hitItem.id, e.shiftKey) // Multi-select if shift is held
+          } else if (!e.shiftKey) {
+            clearSelection() // Clear selection on empty click
+          }
+        }
+      }
+      clickStartRef.current = null
     }
 
     const handleWheel = (e: WheelEvent) => {
@@ -291,7 +339,14 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     canvas.addEventListener('mousedown', handleMouseDown)
     canvas.addEventListener('mousemove', handleMouseMove)
     canvas.addEventListener('mouseup', handleMouseUp)
-    canvas.addEventListener('mouseleave', handleMouseUp)
+    canvas.addEventListener('mouseleave', () => {
+      handleMouseUp()
+      setHoveredItem(null)
+      setTooltipPosition(null)
+      if (hoverTimeoutRef.current) {
+        clearTimeout(hoverTimeoutRef.current)
+      }
+    })
     canvas.addEventListener('wheel', handleWheel, { passive: false })
 
     // FPS tracking
@@ -341,6 +396,9 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     return () => {
       console.log('[Canvas] Cleanup - disposing renderer')
       cancelAnimationFrame(frameIdRef.current)
+      if (hoverTimeoutRef.current) {
+        clearTimeout(hoverTimeoutRef.current)
+      }
       window.removeEventListener('resize', handleResize)
       canvas.removeEventListener('mousedown', handleMouseDown)
       canvas.removeEventListener('mousemove', handleMouseMove)
@@ -398,6 +456,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
           display: 'block'
         }}
       />
+      <Tooltip item={hoveredItem} position={tooltipPosition} />
       <DebugOverlay
         fps={fps}
         zoom={camera.zoom}

@@ -23,6 +23,7 @@ export interface Point {
   x: number
   y: number
   color?: [number, number, number, number] // RGBA
+  isSelected?: boolean
 }
 
 export class PointRenderer {
@@ -30,6 +31,7 @@ export class PointRenderer {
   private program: WebGLProgram | null = null
   private positionBuffer: WebGLBuffer | null = null
   private colorBuffer: WebGLBuffer | null = null
+  private selectionBuffer: WebGLBuffer | null = null
   private pointCount = 0
 
   constructor(gl: WebGLRenderingContext) {
@@ -44,7 +46,9 @@ export class PointRenderer {
     const vertexShaderSource = `
       attribute vec2 a_position;
       attribute vec4 a_color;
+      attribute float a_selected;
       varying vec4 v_color;
+      varying float v_selected;
       uniform vec2 u_resolution;
       uniform vec2 u_camera;
       uniform float u_zoom;
@@ -53,8 +57,10 @@ export class PointRenderer {
         vec2 pos = (a_position - u_camera) * u_zoom;
         vec2 clipSpace = (pos / u_resolution) * 2.0 - 1.0;
         gl_Position = vec4(clipSpace * vec2(1, -1), 0, 1);
-        gl_PointSize = 5.0;
+        // Selected items are larger (8px vs 5px)
+        gl_PointSize = a_selected > 0.5 ? 8.0 : 5.0;
         v_color = a_color;
+        v_selected = a_selected;
       }
     `
 
@@ -62,13 +68,19 @@ export class PointRenderer {
     const fragmentShaderSource = `
       precision mediump float;
       varying vec4 v_color;
+      varying float v_selected;
 
       void main() {
         vec2 coord = gl_PointCoord - vec2(0.5);
         if (length(coord) > 0.5) {
           discard;
         }
-        gl_FragColor = v_color;
+        // Apply yellow tint for selected items (60% yellow, 40% original color)
+        vec4 color = v_color;
+        if (v_selected > 0.5) {
+          color = mix(v_color, vec4(1.0, 1.0, 0.0, 1.0), 0.6);
+        }
+        gl_FragColor = color;
       }
     `
 
@@ -99,6 +111,7 @@ export class PointRenderer {
     // Create buffers
     this.positionBuffer = gl.createBuffer()
     this.colorBuffer = gl.createBuffer()
+    this.selectionBuffer = gl.createBuffer()
   }
 
   private compileShader(type: number, source: string): WebGLShader | null {
@@ -120,16 +133,18 @@ export class PointRenderer {
 
   setPoints(points: Point[]) {
     const gl = this.gl
-    if (!this.positionBuffer || !this.colorBuffer) return
+    if (!this.positionBuffer || !this.colorBuffer || !this.selectionBuffer) return
 
-    // Extract positions and colors
+    // Extract positions, colors, and selection states
     const positions: number[] = []
     const colors: number[] = []
+    const selection: number[] = []
 
     for (const point of points) {
       positions.push(point.x, point.y)
       const color = point.color || [1, 1, 1, 1]
       colors.push(...color)
+      selection.push(point.isSelected ? 1.0 : 0.0)
     }
 
     // Upload position data
@@ -140,12 +155,16 @@ export class PointRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colors), gl.STATIC_DRAW)
 
+    // Upload selection data
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.selectionBuffer)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(selection), gl.STATIC_DRAW)
+
     this.pointCount = points.length
   }
 
   render(width: number, height: number, cameraX: number, cameraY: number, zoom: number) {
     const gl = this.gl
-    if (!this.program || !this.positionBuffer || !this.colorBuffer || this.pointCount === 0) {
+    if (!this.program || !this.positionBuffer || !this.colorBuffer || !this.selectionBuffer || this.pointCount === 0) {
       return
     }
 
@@ -172,6 +191,12 @@ export class PointRenderer {
     gl.enableVertexAttribArray(colorLoc)
     gl.vertexAttribPointer(colorLoc, 4, gl.FLOAT, false, 0, 0)
 
+    // Bind selection buffer
+    const selectedLoc = gl.getAttribLocation(this.program, 'a_selected')
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.selectionBuffer)
+    gl.enableVertexAttribArray(selectedLoc)
+    gl.vertexAttribPointer(selectedLoc, 1, gl.FLOAT, false, 0, 0)
+
     // Draw points
     gl.drawArrays(gl.POINTS, 0, this.pointCount)
   }
@@ -180,6 +205,7 @@ export class PointRenderer {
     const gl = this.gl
     if (this.positionBuffer) gl.deleteBuffer(this.positionBuffer)
     if (this.colorBuffer) gl.deleteBuffer(this.colorBuffer)
+    if (this.selectionBuffer) gl.deleteBuffer(this.selectionBuffer)
     if (this.program) gl.deleteProgram(this.program)
   }
 }
