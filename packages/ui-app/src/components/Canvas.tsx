@@ -26,6 +26,7 @@ import { getNodeColor } from '../styling/nodeStyles'
 import { DebugOverlay } from './DebugOverlay'
 import { screenToWorld } from '../utils/coordinates'
 import { Tooltip } from './Tooltip'
+import { SelectionRectangle } from './SelectionRectangle'
 
 // Helper to convert NodeColor or RGB string to RGBA tuple
 function colorToRgba(color: string | [number, number, number, number] | undefined): [number, number, number, number] | undefined {
@@ -97,12 +98,20 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   )
 
   // Selection state management
-  const { selectedIds, isSelected, select, clearSelection } = useSelection()
+  const { selectedIds, isSelected, select, selectRect, clearSelection } = useSelection()
 
   // Hover/tooltip state
   const [hoveredItem, setHoveredItem] = useState<any>(null)
   const [tooltipPosition, setTooltipPosition] = useState<{ x: number; y: number } | null>(null)
   const hoverTimeoutRef = useRef<number | null>(null)
+
+  // Rectangle selection state
+  const [selectionRect, setSelectionRect] = useState<{
+    startX: number
+    startY: number
+    endX: number
+    endY: number
+  } | null>(null)
 
   // Expose reset method to parent
   useImperativeHandle(ref, () => ({
@@ -260,30 +269,62 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
 
     // Track click start position to distinguish from drag (5px threshold)
     const clickStartRef = useRef<{ x: number; y: number } | null>(null)
+    const inRectSelectModeRef = useRef(false)
 
     // Mouse event handlers
     const handleMouseDown = (e: MouseEvent) => {
       clickStartRef.current = { x: e.clientX, y: e.clientY }
       isDraggingRef.current = true
       lastMouseRef.current = { x: e.clientX, y: e.clientY }
-      canvas.style.cursor = 'grabbing'
+
+      // Check for rectangle selection mode (Cmd on Mac, Ctrl on Windows/Linux)
+      if (e.metaKey || e.ctrlKey) {
+        inRectSelectModeRef.current = true
+        const canvasRect = canvas.getBoundingClientRect()
+        const [worldX, worldY] = screenToWorld(e.clientX, e.clientY, cameraRef.current, canvasRect)
+        setSelectionRect({
+          startX: worldX,
+          startY: worldY,
+          endX: worldX,
+          endY: worldY
+        })
+        canvas.style.cursor = 'crosshair'
+      } else {
+        inRectSelectModeRef.current = false
+        canvas.style.cursor = 'grabbing'
+      }
     }
 
     const handleMouseMove = (e: MouseEvent) => {
       if (!isDraggingRef.current) return
 
-      const dx = e.clientX - lastMouseRef.current.x
-      const dy = e.clientY - lastMouseRef.current.y
-      lastMouseRef.current = { x: e.clientX, y: e.clientY }
-
-      pan(-dx, -dy)
+      if (inRectSelectModeRef.current) {
+        // Update rectangle selection bounds
+        const canvasRect = canvas.getBoundingClientRect()
+        const [worldX, worldY] = screenToWorld(e.clientX, e.clientY, cameraRef.current, canvasRect)
+        setSelectionRect(prev => {
+          if (!prev) return null
+          return {
+            startX: prev.startX,
+            startY: prev.startY,
+            endX: worldX,
+            endY: worldY
+          }
+        })
+      } else {
+        // Normal pan
+        const dx = e.clientX - lastMouseRef.current.x
+        const dy = e.clientY - lastMouseRef.current.y
+        lastMouseRef.current = { x: e.clientX, y: e.clientY }
+        pan(-dx, -dy)
+      }
 
       // Hover tooltips during hover (not dragging)
       if (hoverTimeoutRef.current) {
         clearTimeout(hoverTimeoutRef.current)
       }
       hoverTimeoutRef.current = window.setTimeout(() => {
-        if (!isDraggingRef.current && canvasRef.current) {
+        if (!isDraggingRef.current && canvasRef.current && !inRectSelectModeRef.current) {
           const [worldX, worldY] = screenToWorld(e.clientX, e.clientY, cameraRef.current, canvas.getBoundingClientRect())
           const hitItem = wasmHitTest(worldX, worldY)
           setHoveredItem(hitItem)
@@ -296,8 +337,13 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       isDraggingRef.current = false
       canvas.style.cursor = 'grab'
 
-      // Check if this was a click (mouse didn't move much)
-      if (clickStartRef.current) {
+      if (inRectSelectModeRef.current && selectionRect && tileItems) {
+        // Complete rectangle selection
+        selectRect(tileItems, selectionRect.startX, selectionRect.startY, selectionRect.endX, selectionRect.endY)
+        setSelectionRect(null)
+        inRectSelectModeRef.current = false
+      } else if (clickStartRef.current) {
+        // Check if this was a click (mouse didn't move much)
         const dx = e.clientX - clickStartRef.current.x
         const dy = e.clientY - clickStartRef.current.y
         const dragDistance = Math.sqrt(dx * dx + dy * dy)
@@ -456,6 +502,12 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
           height: '100%',
           display: 'block'
         }}
+      />
+      <SelectionRectangle
+        rect={selectionRect}
+        camera={camera}
+        canvasWidth={canvasDimsRef.current.width}
+        canvasHeight={canvasDimsRef.current.height}
       />
       <Tooltip item={hoveredItem} position={tooltipPosition} />
       <DebugOverlay
