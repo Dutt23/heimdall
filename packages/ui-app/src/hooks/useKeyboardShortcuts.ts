@@ -20,8 +20,9 @@ export interface KeyboardShortcutsConfig {
   onUndo?: () => void
   onRedo?: () => void
 
-  // Help
+  // UI controls
   onShowHelp?: () => void
+  onToggleTagPanel?: () => void
 }
 
 export function useKeyboardShortcuts(config: KeyboardShortcutsConfig) {
@@ -87,6 +88,11 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig) {
       else if (e.key === '?' && config.onShowHelp) {
         e.preventDefault()
         config.onShowHelp()
+      }
+      // UI: Toggle tag panel
+      else if ((e.key === 't' || e.key === 'T') && config.onToggleTagPanel) {
+        e.preventDefault()
+        config.onToggleTagPanel()
       }
     }
 

@@ -22,6 +22,57 @@ function baseSpacing(level: number): number {
   return Math.pow(2, S0 - level);
 }
 
+// Generate synthetic tags for an item
+function generateTags(id: string, seed: number): Tag[] {
+  const idHash = splitmix64(BigInt(seed));
+  const idNum = Number(idHash & 0xffffffffn);
+
+  const companies = ['acme', 'globex', 'initech', 'hooli', 'piedpiper'];
+  const priorities = ['critical', 'high', 'medium', 'low'];
+  const types = ['service', 'database', 'cache', 'queue', 'storage'];
+  const statuses = ['active', 'inactive', 'deprecated', 'experimental'];
+
+  const tags: Tag[] = [];
+
+  // Company tag (30% probability)
+  if ((idNum % 10) < 3) {
+    tags.push({
+      namespace: 'org',
+      key: 'company',
+      value: companies[idNum % companies.length]
+    });
+  }
+
+  // Priority tag (50% probability)
+  if ((idNum % 2) === 0) {
+    tags.push({
+      namespace: '',
+      key: 'priority',
+      value: priorities[(idNum >> 8) % priorities.length]
+    });
+  }
+
+  // Type tag (70% probability)
+  if ((idNum % 10) < 7) {
+    tags.push({
+      namespace: '',
+      key: 'type',
+      value: types[(idNum >> 16) % types.length]
+    });
+  }
+
+  // Status tag (40% probability)
+  if ((idNum % 5) < 2) {
+    tags.push({
+      namespace: '',
+      key: 'status',
+      value: statuses[(idNum >> 24) % statuses.length]
+    });
+  }
+
+  return tags;
+}
+
 // Generate partition coordinates from partition ID
 function partitionCoords(partitionId: bigint, level: number) {
   const h = splitmix64(partitionId);
@@ -48,11 +99,18 @@ function partitionCoords(partitionId: bigint, level: number) {
   return { x: x + dx, y: y + dy };
 }
 
+interface Tag {
+  namespace: string;
+  key: string;
+  value: string;
+}
+
 interface TileItem {
   kind: 'PARTITION' | 'NODE';
   id: string;
   x: number;
   y: number;
+  tags?: Tag[];
 }
 
 interface AggEdge {
@@ -106,11 +164,13 @@ export class TileGenerator {
       const coords = partitionCoords(partId, level);
 
       // Add partition as tile item
+      const partIdNum = Number(partId);
       items.push({
         kind: 'PARTITION',
         id: `part_${partId}`,
         x: coords.x / SCALE,
-        y: coords.y / SCALE
+        y: coords.y / SCALE,
+        tags: generateTags(`part_${partId}`, partIdNum)
       });
 
       // Add 2-3 representative nodes per partition
@@ -122,12 +182,15 @@ export class TileGenerator {
         const radius = baseSpacing(level) / (4 * SCALE);
         const repX = coords.x / SCALE + radius * Math.cos(angle);
         const repY = coords.y / SCALE + radius * Math.sin(angle);
+        const nodeId = `node_${partId}_${j}`;
+        const nodeSeed = partIdNum + j;
 
         items.push({
           kind: 'NODE',
-          id: `node_${partId}_${j}`,
+          id: nodeId,
           x: repX,
-          y: repY
+          y: repY,
+          tags: generateTags(nodeId, nodeSeed)
         });
       }
     }

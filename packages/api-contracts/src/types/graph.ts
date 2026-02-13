@@ -139,6 +139,19 @@ export interface NodeStats {
 }
 
 /**
+ * Metadata tag for a node or partition
+ * Supports namespaced, key-value metadata for filtering and views
+ */
+export interface Tag {
+  /** Namespace for the tag (e.g., "org", "user:123", empty string for global) */
+  namespace: string
+  /** Tag key for grouping (e.g., "company", "priority", "type") */
+  key: string
+  /** Tag value (e.g., "acme", "high", "service") */
+  value: string
+}
+
+/**
  * Single item (partition bubble or representative node) in a tile
  */
 export interface TileItem {
@@ -154,6 +167,8 @@ export interface TileItem {
   radius: number
   /** Optional statistics depending on item kind */
   stats?: PartitionStats | NodeStats
+  /** Optional metadata tags for filtering and views */
+  tags?: Tag[]
 }
 
 /**

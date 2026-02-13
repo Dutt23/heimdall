@@ -23,8 +23,10 @@ import { useViewportIndex } from '../hooks/useViewportIndex'
 import { useSelection } from '../hooks/useSelection'
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
 import { useHistory } from '../hooks/useHistory'
+import { useTagIndex } from '../hooks/useTagIndex'
+import { useTagFilter, useTagFilterState } from '../hooks/useTagFilter'
 import { PointRenderer, type Point } from '../renderer/PointRenderer'
-import { getNodeColor } from '../styling/nodeStyles'
+import { getNodeColor, getNodeColorByPriority } from '../styling/nodeStyles'
 import { DebugOverlay } from './DebugOverlay'
 import { screenToWorld } from '../utils/coordinates'
 import { Tooltip } from './Tooltip'
@@ -32,6 +34,7 @@ import { SelectionRectangle } from './SelectionRectangle'
 import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { KeyboardReference } from './KeyboardReference'
 import { SelectionToolbar } from './SelectionToolbar'
+import { TagFilterPanel } from './TagFilterPanel'
 
 // Helper to convert NodeColor or RGB string to RGBA tuple (normalized to 0.0-1.0)
 function colorToRgba(color: string | [number, number, number, number] | undefined): [number, number, number, number] | undefined {
@@ -134,6 +137,17 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     endY: number
   } | null>(null)
 
+  // Tag filter state
+  const [isTagPanelOpen, setIsTagPanelOpen] = useState(false)
+  const tagFilterState = useTagFilterState()
+  const tagIndex = useTagIndex(tileItems || [])
+  const filteredByTags = useTagFilter(
+    visibleItems || [],
+    tagFilterState.selectedTags,
+    tagIndex,
+    tagFilterState.filterMode
+  )
+
   // Helper: Calculate pan amount (10% of viewport)
   const getPanAmount = useCallback(() => {
     const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
@@ -211,7 +225,8 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     },
     onUndo: () => canUndo && undo(),
     onRedo: () => canRedo && redo(),
-    onShowHelp: () => setShowKeyboardRef(true)
+    onShowHelp: () => setShowKeyboardRef(true),
+    onToggleTagPanel: () => setIsTagPanelOpen(!isTagPanelOpen)
   })
 
   // Expose reset method to parent
@@ -616,18 +631,40 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     // Low zoom (< 0.8): Show only PARTITION bubbles (hierarchical overview)
     // High zoom (>= 0.8): Show both PARTITION and NODE (full detail)
     const zoom = cameraRef.current.zoom
-    const filteredItems = visibleItems.filter(item => {
+    let filteredItems = visibleItems.filter(item => {
       if (zoom < 0.8) {
         return item.kind === 'PARTITION'
       }
       return true
     })
 
-    // Convert filtered items to points with colors based on item kind
-    // PARTITION items are colored differently from NODE items
-    // This reduces GPU workload at low zoom by 30-50%
+    // Apply tag filtering if tags are selected
+    // This comes after zoom filtering in the pipeline
+    if (tagFilterState.selectedTags.length > 0) {
+      filteredItems = filteredByTags.filter(item => {
+        if (zoom < 0.8) {
+          return item.kind === 'PARTITION'
+        }
+        return true
+      })
+    }
+
+    // Convert filtered items to points with colors based on item kind and tags
+    // Priority: Selection yellow > Tag color > Kind color
+    // PARTITION items use partition color, NODE items can be colored by tags
     const points: Point[] = filteredItems.map(item => {
-      const rawColor = item.kind === 'PARTITION' ? 'rgb(100, 150, 255)' : getNodeColor('default')
+      let rawColor: string | [number, number, number, number]
+
+      if (isSelected(item.id)) {
+        rawColor = [1, 1, 0, 1] // Yellow for selected
+      } else if (item.tags && item.tags.length > 0) {
+        // Use tag-based coloring for items with tags
+        rawColor = getNodeColorByPriority(item.kind, item.tags, false)
+      } else {
+        // Fall back to kind-based coloring
+        rawColor = item.kind === 'PARTITION' ? 'rgb(100, 150, 255)' : getNodeColor('default')
+      }
+
       return {
         x: item.x,
         y: item.y,
@@ -638,7 +675,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
 
     rendererRef.current.setPoints(points)
     setPointCount(points.length)
-  }, [visibleItems, tileItems?.length, isSelected])
+  }, [visibleItems, tileItems?.length, isSelected, filteredByTags, tagFilterState.selectedTags])
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
@@ -649,6 +686,18 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
           height: '100%',
           display: 'block'
         }}
+      />
+      <TagFilterPanel
+        isOpen={isTagPanelOpen}
+        onClose={() => setIsTagPanelOpen(false)}
+        selectedTags={tagFilterState.selectedTags}
+        onSelectTag={tagFilterState.selectTag}
+        onDeselectTag={tagFilterState.deselectTag}
+        onToggleTag={tagFilterState.toggleTag}
+        onClearFilters={tagFilterState.clearFilters}
+        filterMode={tagFilterState.filterMode}
+        onSetFilterMode={tagFilterState.setFilterMode}
+        tagIndex={tagIndex}
       />
       <SelectionRectangle
         rect={selectionRect}
