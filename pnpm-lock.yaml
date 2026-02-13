@@ -57,6 +57,9 @@ importers:
       react-dom:
         specifier: ^18.3.0
         version: 18.3.1(react@18.3.1)
+      viewport-wasm:
+        specifier: file:../viewport-wasm/pkg
+        version: file:packages/viewport-wasm/pkg
     devDependencies:
       '@playwright/test':
         specifier: ^1.40.0
@@ -1782,6 +1785,9 @@ packages:
 
   url-parse@1.5.10:
     resolution: {integrity: sha512-WypcfiRhfeUP9vvF0j6rw0J3hrWrw6iZv3+22h6iRMJ/8z1Tj6XfLP4DsUix5MhMPnXpiHDoKyoZ/bdCkwBCiQ==}
+
+  viewport-wasm@file:packages/viewport-wasm/pkg:
+    resolution: {directory: packages/viewport-wasm/pkg, type: directory}
 
   vite-node@1.6.1:
     resolution: {integrity: sha512-YAXkfvGtuTzwWbDSACdJSg4A4DZiAqckWe90Zapc/sEX3XvHcw1NdurM/6od8J207tSDqNbSsgdCacBgvJKFuA==}
@@ -3562,6 +3568,8 @@ snapshots:
     dependencies:
       querystringify: 2.2.0
       requires-port: 1.0.0
+
+  viewport-wasm@file:packages/viewport-wasm/pkg: {}
 
   vite-node@1.6.1(@types/node@20.19.32):
     dependencies:

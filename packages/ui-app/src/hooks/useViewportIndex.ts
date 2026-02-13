@@ -24,12 +24,13 @@ import { IdMapper } from '../utils/idMapper'
 
 // Type definition for WASM module (loaded dynamically)
 interface ViewportCalculator {
-  insert_items(json: string): void
+  insert_items(json: string): string  // Returns error string or empty string
   query_visible(minX: number, maxX: number, minY: number, maxY: number): string
   hit_test(x: number, y: number): string
   get_stats(): string
-  update_item(id: number, x: number, y: number): void
-  remove_item(id: number): void
+  update_item(id: number, x: number, y: number): string  // Returns error string or empty string
+  remove_item(id: number): string  // Returns error string or empty string
+  layout_reps(partitionId: number, x: number, y: number, radius: number, repIdsJson: string): string
 }
 
 // Lazy load WASM module dynamically to avoid blocking if not available
@@ -125,8 +126,12 @@ export function useViewportIndex(
       })
 
       // Insert into WASM spatial index
-      wasmRef.current.insert_items(JSON.stringify(wasmItems))
-      console.log(`[useViewportIndex] Inserted ${tileItems.length} items into WASM index`)
+      const insertError = wasmRef.current.insert_items(JSON.stringify(wasmItems))
+      if (insertError) {
+        console.error('[useViewportIndex] WASM insert error:', insertError)
+      } else {
+        console.log(`[useViewportIndex] Inserted ${tileItems.length} items into WASM index`)
+      }
     } catch (error) {
       console.error('[useViewportIndex] Failed to insert items:', error)
     }

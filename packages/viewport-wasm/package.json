@@ -9,6 +9,6 @@
   ],
   "scripts": {
     "build": "cargo build --target wasm32-unknown-unknown --release",
-    "build:wasm-pack": "wasm-pack build --target web --release"
+    "build:wasm-pack": "RUSTFLAGS='' wasm-pack build --target web --release"
   }
 }

@@ -5,8 +5,9 @@ use wasm_bindgen::prelude::*;
 mod index;
 mod layout;
 
-pub use index::{ItemKind, LoadedItemsIndex};
-pub use layout::{layout_representatives, LayoutPosition};
+use index::ItemKind;
+use index::LoadedItemsIndex;
+use layout::{layout_representatives, LayoutPosition};
 
 /// WASM entry point for viewport calculations
 #[wasm_bindgen]
@@ -28,11 +29,13 @@ impl ViewportCalculator {
     /// * `json` - JSON array of items: `[{id, x, y, radius, kind}, ...]`
     ///
     /// # Returns
-    /// Error if JSON parsing fails or item ID already exists
+    /// Empty string on success, error message on failure
     #[wasm_bindgen]
-    pub fn insert_items(&mut self, json: &str) -> Result<(), JsValue> {
-        let items: Vec<serde_json::Value> =
-            serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    pub fn insert_items(&mut self, json: &str) -> String {
+        let items: Vec<serde_json::Value> = match serde_json::from_str(json) {
+            Ok(v) => v,
+            Err(e) => return format!("JSON parse error: {}", e),
+        };
 
         if self.index.is_none() {
             self.index = Some(LoadedItemsIndex::new(256.0));
@@ -41,33 +44,41 @@ impl ViewportCalculator {
         let index = self.index.as_mut().unwrap();
 
         for item in items {
-            let id = item["id"]
-                .as_u64()
-                .ok_or_else(|| JsValue::from_str("Missing or invalid 'id' field"))?;
-            let x = item["x"]
-                .as_f64()
-                .ok_or_else(|| JsValue::from_str("Missing or invalid 'x' field"))? as f32;
-            let y = item["y"]
-                .as_f64()
-                .ok_or_else(|| JsValue::from_str("Missing or invalid 'y' field"))? as f32;
-            let radius = item["radius"]
-                .as_f64()
-                .ok_or_else(|| JsValue::from_str("Missing or invalid 'radius' field"))? as f32;
+            let id = match item["id"].as_u64() {
+                Some(v) => v,
+                None => return "Missing or invalid 'id' field".to_string(),
+            };
 
-            let kind_str = item["kind"]
-                .as_str()
-                .ok_or_else(|| JsValue::from_str("Missing or invalid 'kind' field"))?;
+            let x = match item["x"].as_f64() {
+                Some(v) => v as f32,
+                None => return "Missing or invalid 'x' field".to_string(),
+            };
+
+            let y = match item["y"].as_f64() {
+                Some(v) => v as f32,
+                None => return "Missing or invalid 'y' field".to_string(),
+            };
+
+            let radius = match item["radius"].as_f64() {
+                Some(v) => v as f32,
+                None => return "Missing or invalid 'radius' field".to_string(),
+            };
+
+            let kind_str = match item["kind"].as_str() {
+                Some(v) => v,
+                None => return "Missing or invalid 'kind' field".to_string(),
+            };
 
             let kind = match kind_str {
                 "PARTITION" => ItemKind::Partition,
                 "NODE" => ItemKind::Node,
-                _ => return Err(JsValue::from_str("Invalid 'kind' value")),
+                _ => return "Invalid 'kind' value".to_string(),
             };
 
             index.insert(id, x, y, radius, kind);
         }
 
-        Ok(())
+        String::new()  // empty string indicates success
     }
 
     /// Update an item's position
@@ -77,17 +88,17 @@ impl ViewportCalculator {
     /// * `x`, `y` - New position
     ///
     /// # Returns
-    /// Error if index doesn't exist or item not found
+    /// Empty string on success, error message on failure
     #[wasm_bindgen]
-    pub fn update_item(&mut self, id: u64, x: f32, y: f32) -> Result<(), JsValue> {
+    pub fn update_item(&mut self, id: u64, x: f32, y: f32) -> String {
         if let Some(index) = &mut self.index {
             if index.update(id, x, y) {
-                Ok(())
+                String::new()
             } else {
-                Err(JsValue::from_str("Item not found"))
+                "Item not found".to_string()
             }
         } else {
-            Err(JsValue::from_str("Index not initialized"))
+            "Index not initialized".to_string()
         }
     }
 
@@ -97,17 +108,17 @@ impl ViewportCalculator {
     /// * `id` - Item ID to remove
     ///
     /// # Returns
-    /// Error if index doesn't exist or item not found
+    /// Empty string on success, error message on failure
     #[wasm_bindgen]
-    pub fn remove_item(&mut self, id: u64) -> Result<(), JsValue> {
+    pub fn remove_item(&mut self, id: u64) -> String {
         if let Some(index) = &mut self.index {
             if index.remove(id) {
-                Ok(())
+                String::new()
             } else {
-                Err(JsValue::from_str("Item not found"))
+                "Item not found".to_string()
             }
         } else {
-            Err(JsValue::from_str("Index not initialized"))
+            "Index not initialized".to_string()
         }
     }
 
@@ -184,16 +195,18 @@ impl ViewportCalculator {
         partition_y: f32,
         partition_radius: f32,
         rep_ids_json: &str,
-    ) -> Result<String, JsValue> {
-        let rep_ids: Vec<u64> = serde_json::from_str(rep_ids_json)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    ) -> String {
+        let rep_ids: Vec<u64> = match serde_json::from_str(rep_ids_json) {
+            Ok(v) => v,
+            Err(_) => return "{}".to_string(),
+        };
 
         let positions = layout_representatives(partition_id, partition_x, partition_y, partition_radius, rep_ids);
 
         let result = serde_json::json!({ "positions": positions });
 
-        Ok(serde_json::to_string(&result)
-            .unwrap_or_else(|_| "{}".to_string()))
+        serde_json::to_string(&result)
+            .unwrap_or_else(|_| "{}".to_string())
     }
 
     /// Get statistics about the spatial index
