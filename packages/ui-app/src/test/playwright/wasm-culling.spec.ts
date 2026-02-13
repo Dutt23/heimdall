@@ -1,8 +1,5 @@
 import { test, expect } from './fixtures'
 import {
-  getCameraState,
-  getWorldBounds,
-  getCanvasDimensions,
   dragMouse,
   wheelZoom,
   waitForCanvasStable,
@@ -256,7 +253,7 @@ test.describe('WASM Viewport Culling - Layer B: State Tests', () => {
     test('pan right increases items on left edge', async ({ page }) => {
       // Get initial count
       let wasmStats = await page.evaluate(() => (window as any).__graph?.getWasmStats())
-      const initialCount = wasmStats.itemCount
+      // const initialCount = wasmStats.itemCount
 
       // Pan to the right (which moves viewport left, bringing new items into view on the left)
       await dragMouse(page, 500, 360, 300, 360) // Drag left = pan right
@@ -281,7 +278,7 @@ test.describe('WASM Viewport Culling - Layer B: State Tests', () => {
      */
     test('pan down transitions items on top/bottom edges', async ({ page }) => {
       let wasmStats = await page.evaluate(() => (window as any).__graph?.getWasmStats())
-      const initialCount = wasmStats.itemCount
+      // const initialCount = wasmStats.itemCount
 
       // Pan down (drag up on canvas = pan down in world)
       await dragMouse(page, 640, 300, 640, 450) // Drag down = pan up
@@ -334,7 +331,7 @@ test.describe('WASM Viewport Culling - Layer B: State Tests', () => {
     test('zoom out increases visible items count', async ({ page }) => {
       // Start at initial zoom
       let wasmStats = await page.evaluate(() => (window as any).__graph?.getWasmStats())
-      const zoomOutCount = wasmStats.itemCount
+      // const zoomOutCount = wasmStats.itemCount
 
       // Zoom in (smaller viewport)
       await wheelZoom(page, 640, 360, -200) // Scroll up = zoom in
@@ -487,11 +484,11 @@ test.describe('WASM Viewport Culling - Layer B: State Tests', () => {
       await wheelZoom(page, 640, 360, -100)
       await page.waitForTimeout(200)
 
-      let wasmStats2 = await page.evaluate(() => (window as any).__graph?.getWasmStats())
+      // let wasmStats2 = await page.evaluate(() => (window as any).__graph?.getWasmStats())
 
       // Reset to original camera
       await page.evaluate(() => {
-        const camera = (window as any).__graph?.getCamera()
+        // const camera = (window as any).__graph?.getCamera()
         const bounds = (window as any).__graph?.getWorldBounds()
         // Go back to initial camera state
         // Note: This is approximate due to floating point
@@ -519,8 +516,8 @@ test.describe('WASM Viewport Culling - Layer B: State Tests', () => {
       await dragMouse(page, 500, 360, 300, 360)
       await page.waitForTimeout(200)
 
-      const wasmStats = await page.evaluate(() => (window as any).__graph?.getWasmStats())
-      const viewport = await page.evaluate(() => (window as any).__graph?.getWorldBounds())
+      // const wasmStats = await page.evaluate(() => (window as any).__graph?.getWasmStats())
+      // const viewport = await page.evaluate(() => (window as any).__graph?.getWorldBounds())
 
       // At boundaries, items should still be visible
       // This is hard to test directly, but we can verify:
@@ -553,7 +550,7 @@ test.describe('WASM Viewport Culling - Layer B: State Tests', () => {
      */
     test('debug overlay shows point count information', async ({ page }) => {
       // Look for debug overlay element
-      const debugOverlay = page.locator('text=/Point Count|Culling|Visible/')
+      // const debugOverlay = page.locator('text=/Point Count|Culling|Visible/')
 
       // Give it a moment to render
       await page.waitForTimeout(500)

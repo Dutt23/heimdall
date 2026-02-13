@@ -82,12 +82,12 @@ export class TileFetcher {
   private inflight: Map<string, Promise<TileBlob>> = new Map()
   private useMockData: boolean = false
 
-  constructor(apiUrl: string = 'http://localhost:3001', cacheSize: number = 1000, cacheTtlMs: number = 5 * 60 * 1000) {
+  constructor(apiUrl: string = 'http://localhost:4000', cacheSize: number = 1000, cacheTtlMs: number = 5 * 60 * 1000) {
     this.apiUrl = apiUrl
     this.cache = new TileCache(cacheSize, cacheTtlMs)
     // Check if we should use mock data (dev/test environment)
     // Use import.meta.env for Vite instead of process.env
-    this.useMockData = import.meta.env.VITE_USE_MOCK_TILES === 'true' || (typeof window !== 'undefined' && navigator.webdriver === true)
+    this.useMockData = (import.meta.env as any).VITE_USE_MOCK_TILES === 'true' || (typeof window !== 'undefined' && navigator.webdriver === true)
   }
 
   /**

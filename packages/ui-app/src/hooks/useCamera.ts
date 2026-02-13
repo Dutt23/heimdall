@@ -58,6 +58,14 @@ export function useCamera(initialState?: Partial<CameraState>) {
     })
   }, [initialState])
 
+  const focusOn = useCallback((targetX: number, targetY: number) => {
+    setCamera(prev => ({
+      ...prev,
+      x: targetX,
+      y: targetY
+    }))
+  }, [])
+
   const getViewport = useCallback((width: number, height: number): Viewport => {
     const halfWidth = width / (2 * camera.zoom)
     const halfHeight = height / (2 * camera.zoom)
@@ -77,6 +85,7 @@ export function useCamera(initialState?: Partial<CameraState>) {
     zoom,
     setZoom,
     reset,
+    focusOn,
     getViewport
   }
 }
