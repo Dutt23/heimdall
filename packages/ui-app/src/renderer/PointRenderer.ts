@@ -36,11 +36,16 @@ export class PointRenderer {
 
   constructor(gl: WebGLRenderingContext) {
     this.gl = gl
+    console.log('[PointRenderer] Initializing with WebGL context:', gl ? 'valid' : 'invalid')
     this.initialize()
   }
 
   private initialize() {
     const gl = this.gl
+    if (!gl) {
+      console.error('[PointRenderer] No WebGL context available')
+      return
+    }
 
     // Vertex shader
     const vertexShaderSource = `
@@ -57,8 +62,12 @@ export class PointRenderer {
         vec2 pos = (a_position - u_camera) * u_zoom;
         vec2 clipSpace = (pos / u_resolution) * 2.0 - 1.0;
         gl_Position = vec4(clipSpace * vec2(1, -1), 0, 1);
-        // Selected items are larger (8px vs 5px)
-        gl_PointSize = a_selected > 0.5 ? 8.0 : 5.0;
+        // Dynamic sizing based on zoom level
+        // Linear: 3px at zoom 0.1, 23px at zoom 10.0
+        float baseSize = 3.0 + (u_zoom * 2.0);
+        float clampedSize = clamp(baseSize, 3.0, 12.0);
+        // Selected items are 30% larger
+        gl_PointSize = a_selected > 0.5 ? clampedSize * 1.3 : clampedSize;
         v_color = a_color;
         v_selected = a_selected;
       }
@@ -85,13 +94,15 @@ export class PointRenderer {
     `
 
     // Compile shaders
+    console.log('[PointRenderer] Compiling shaders...')
     const vertexShader = this.compileShader(gl.VERTEX_SHADER, vertexShaderSource)
     const fragmentShader = this.compileShader(gl.FRAGMENT_SHADER, fragmentShaderSource)
 
     if (!vertexShader || !fragmentShader) {
-      console.error('Failed to compile shaders')
+      console.error('[PointRenderer] Failed to compile shaders')
       return
     }
+    console.log('[PointRenderer] Shaders compiled successfully')
 
     // Create program
     const program = gl.createProgram()
@@ -102,16 +113,22 @@ export class PointRenderer {
     gl.linkProgram(program)
 
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.error('Failed to link program:', gl.getProgramInfoLog(program))
+      console.error('[PointRenderer] Failed to link program:', gl.getProgramInfoLog(program))
       return
     }
 
     this.program = program
+    console.log('[PointRenderer] Program linked successfully')
 
     // Create buffers
     this.positionBuffer = gl.createBuffer()
     this.colorBuffer = gl.createBuffer()
     this.selectionBuffer = gl.createBuffer()
+    console.log('[PointRenderer] Buffers created:', {
+      position: !!this.positionBuffer,
+      color: !!this.colorBuffer,
+      selection: !!this.selectionBuffer
+    })
   }
 
   private compileShader(type: number, source: string): WebGLShader | null {
@@ -133,7 +150,10 @@ export class PointRenderer {
 
   setPoints(points: Point[]) {
     const gl = this.gl
-    if (!this.positionBuffer || !this.colorBuffer || !this.selectionBuffer) return
+    if (!this.positionBuffer || !this.colorBuffer || !this.selectionBuffer) {
+      console.error('[PointRenderer] Buffers not initialized, skipping setPoints')
+      return
+    }
 
     // Extract positions, colors, and selection states
     const positions: number[] = []
@@ -146,6 +166,13 @@ export class PointRenderer {
       colors.push(...color)
       selection.push(point.isSelected ? 1.0 : 0.0)
     }
+
+    console.log('[PointRenderer] setPoints:', {
+      pointCount: points.length,
+      hasPositions: positions.length > 0,
+      sampleColor: points[0]?.color,
+      samplePosition: [points[0]?.x, points[0]?.y]
+    })
 
     // Upload position data
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer)
@@ -164,41 +191,82 @@ export class PointRenderer {
 
   render(width: number, height: number, cameraX: number, cameraY: number, zoom: number) {
     const gl = this.gl
-    if (!this.program || !this.positionBuffer || !this.colorBuffer || !this.selectionBuffer || this.pointCount === 0) {
+    if (!this.program) {
+      console.error('[PointRenderer] No program, skipping render')
+      return
+    }
+    if (!this.positionBuffer || !this.colorBuffer || !this.selectionBuffer) {
+      console.error('[PointRenderer] Buffers not initialized, skipping render')
+      return
+    }
+    if (this.pointCount === 0) {
+      // Silently skip if no points - this is normal
       return
     }
 
     gl.useProgram(this.program)
+
+    // Check for WebGL errors before rendering
+    let err = gl.getError()
+    if (err) {
+      console.error('[PointRenderer] WebGL error before render:', err)
+    }
 
     // Set uniforms
     const resolutionLoc = gl.getUniformLocation(this.program, 'u_resolution')
     const cameraLoc = gl.getUniformLocation(this.program, 'u_camera')
     const zoomLoc = gl.getUniformLocation(this.program, 'u_zoom')
 
+    if (!resolutionLoc || !cameraLoc || !zoomLoc) {
+      console.error('[PointRenderer] Failed to get uniform locations')
+      return
+    }
+
     gl.uniform2f(resolutionLoc, width, height)
     gl.uniform2f(cameraLoc, cameraX, cameraY)
     gl.uniform1f(zoomLoc, zoom)
 
+    console.log('[PointRenderer] Uniforms set:', { width, height, cameraX, cameraY, zoom })
+
     // Bind position buffer
     const positionLoc = gl.getAttribLocation(this.program, 'a_position')
+    if (positionLoc === -1) {
+      console.error('[PointRenderer] Failed to get a_position location')
+      return
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer)
     gl.enableVertexAttribArray(positionLoc)
     gl.vertexAttribPointer(positionLoc, 2, gl.FLOAT, false, 0, 0)
 
     // Bind color buffer
     const colorLoc = gl.getAttribLocation(this.program, 'a_color')
+    if (colorLoc === -1) {
+      console.error('[PointRenderer] Failed to get a_color location')
+      return
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer)
     gl.enableVertexAttribArray(colorLoc)
     gl.vertexAttribPointer(colorLoc, 4, gl.FLOAT, false, 0, 0)
 
     // Bind selection buffer
     const selectedLoc = gl.getAttribLocation(this.program, 'a_selected')
+    if (selectedLoc === -1) {
+      console.error('[PointRenderer] Failed to get a_selected location')
+      return
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.selectionBuffer)
     gl.enableVertexAttribArray(selectedLoc)
     gl.vertexAttribPointer(selectedLoc, 1, gl.FLOAT, false, 0, 0)
 
     // Draw points
+    console.log('[PointRenderer] Drawing', this.pointCount, 'points')
     gl.drawArrays(gl.POINTS, 0, this.pointCount)
+
+    // Check for errors after drawing
+    const err2 = gl.getError()
+    if (err2) {
+      console.error('[PointRenderer] WebGL error after drawArrays:', err2)
+    }
   }
 
   dispose() {
