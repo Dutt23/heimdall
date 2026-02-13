@@ -87,6 +87,8 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
 
   const isDraggingRef = useRef(false)
   const lastMouseRef = useRef({ x: 0, y: 0 })
+  const clickStartRef = useRef<{ x: number; y: number } | null>(null)
+  const inRectSelectModeRef = useRef(false)
 
   // Load tiles based on viewport and zoom
   // Use CSS dimensions for viewport calculation (consistent with pan)
@@ -361,10 +363,6 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     const renderer = new PointRenderer(gl)
     rendererRef.current = renderer
     console.log('[Canvas] Renderer created')
-
-    // Track click start position to distinguish from drag (5px threshold)
-    const clickStartRef = useRef<{ x: number; y: number } | null>(null)
-    const inRectSelectModeRef = useRef(false)
 
     // Mouse event handlers
     const handleMouseDown = (e: MouseEvent) => {
