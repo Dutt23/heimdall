@@ -1,4 +1,3 @@
-use std::time::Instant;
 use wasm_bindgen::prelude::*;
 
 // Module declarations for tile-based architecture
@@ -7,7 +6,7 @@ mod layout;
 
 use index::ItemKind;
 use index::LoadedItemsIndex;
-use layout::{layout_representatives, LayoutPosition};
+use layout::layout_representatives;
 
 /// WASM entry point for viewport calculations
 #[wasm_bindgen]
@@ -128,7 +127,7 @@ impl ViewportCalculator {
     /// * `min_x`, `max_x`, `min_y`, `max_y` - Viewport bounds
     ///
     /// # Returns
-    /// JSON string: `{ids: [u64, ...], queryTimeMs: f64}`
+    /// JSON string: `{ids: [u64, ...]}`
     #[wasm_bindgen]
     pub fn query_visible(
         &self,
@@ -137,19 +136,14 @@ impl ViewportCalculator {
         min_y: f32,
         max_y: f32,
     ) -> String {
-        let start = Instant::now();
-
         let ids = if let Some(index) = &self.index {
             index.query_rect(min_x, max_x, min_y, max_y)
         } else {
             Vec::new()
         };
 
-        let query_time = start.elapsed().as_secs_f64() * 1000.0;
-
         let result = serde_json::json!({
             "ids": ids,
-            "queryTimeMs": query_time,
         });
 
         serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_string())
