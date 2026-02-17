@@ -16,6 +16,7 @@
  */
 
 import React, { useEffect, useRef, useState, useImperativeHandle, useMemo, useCallback } from 'react'
+import type { Tag } from '@heimdall/api-contracts'
 import { useCamera, type Viewport } from '../hooks/useCamera'
 import { useDebounce } from '../hooks/useDebounce'
 import { useTileLoader } from '../hooks/useTileLoader'
@@ -35,6 +36,9 @@ import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { KeyboardReference } from './KeyboardReference'
 import { SelectionToolbar } from './SelectionToolbar'
 import { TagFilterPanel } from './TagFilterPanel'
+import { ZoomControls } from './ZoomControls'
+import { Minimap } from './Minimap'
+import { calculateLoadedBounds, addBoundsPadding, calculateZoomToFit, getBoundsCenter } from '../utils/bounds'
 
 // Helper to convert NodeColor or RGB string to RGBA tuple (normalized to 0.0-1.0)
 function colorToRgba(color: string | [number, number, number, number] | undefined): [number, number, number, number] | undefined {
@@ -83,6 +87,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   const rendererRef = useRef<PointRenderer | null>(null)
   const frameIdRef = useRef<number>(0)
   const canvasDimsRef = useRef({ width: 800, height: 600, bufferWidth: 800, bufferHeight: 600 })
+  const hasAutoFittedRef = useRef(false)
   const [fps, setFps] = useState(0)
   const [pointCount, setPointCount] = useState(0)
   const { camera, pan, zoom, getViewport, reset, setZoom, focusOn } = useCamera()
@@ -129,6 +134,9 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   // Keyboard reference modal state
   const [showKeyboardRef, setShowKeyboardRef] = useState(false)
 
+  // Minimap visibility state
+  const [isMinimapVisible, setIsMinimapVisible] = useState(false)
+
   // Rectangle selection state
   const [selectionRect, setSelectionRect] = useState<{
     startX: number
@@ -147,6 +155,34 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     tagIndex,
     tagFilterState.filterMode
   )
+
+  // Auto-fit to loaded data on initial load
+  useEffect(() => {
+    if (tileItems && tileItems.length > 0 && !hasAutoFittedRef.current) {
+      hasAutoFittedRef.current = true
+
+      const bounds = calculateLoadedBounds(tileItems)
+      if (bounds) {
+        // Add 10% padding to keep items away from edges
+        const paddedBounds = addBoundsPadding(bounds, 0.1)
+
+        // Calculate zoom level to fit viewport
+        const canvas = canvasRef.current
+        if (canvas) {
+          const viewportWidth = canvas.clientWidth
+          const viewportHeight = canvas.clientHeight
+          const newZoom = calculateZoomToFit(paddedBounds, viewportWidth, viewportHeight)
+          const center = getBoundsCenter(paddedBounds)
+
+          // Schedule updates
+          setZoom(newZoom)
+          Promise.resolve().then(() => {
+            focusOn(center.x, center.y)
+          })
+        }
+      }
+    }
+  }, [tileItems, setZoom, focusOn])
 
   // Helper: Calculate pan amount (10% of viewport)
   const getPanAmount = useCallback(() => {
@@ -183,6 +219,60 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     })
   }, [selectedIds, clearSelection, selectMultiple, execute])
 
+  // Fit all loaded items in viewport
+  const handleFitAll = useCallback(() => {
+    if (!tileItems || tileItems.length === 0) return
+
+    const bounds = calculateLoadedBounds(tileItems)
+    if (!bounds) return
+
+    const paddedBounds = addBoundsPadding(bounds, 0.1)
+
+    const canvas = canvasRef.current
+    if (canvas) {
+      const viewportWidth = canvas.clientWidth
+      const viewportHeight = canvas.clientHeight
+      const newZoom = calculateZoomToFit(paddedBounds, viewportWidth, viewportHeight)
+      const center = getBoundsCenter(paddedBounds)
+
+      setZoom(newZoom)
+      Promise.resolve().then(() => {
+        focusOn(center.x, center.y)
+      })
+    }
+  }, [tileItems, setZoom, focusOn])
+
+  // Fit selected items in viewport
+  const handleFitSelection = useCallback(() => {
+    if (selectedIds.size === 0 || !visibleItems) return
+
+    const selectedItems = visibleItems.filter(item => selectedIds.has(item.id))
+    if (selectedItems.length === 0) return
+
+    const bounds = calculateLoadedBounds(selectedItems)
+    if (!bounds) return
+
+    const paddedBounds = addBoundsPadding(bounds, 0.1)
+
+    const canvas = canvasRef.current
+    if (canvas) {
+      const viewportWidth = canvas.clientWidth
+      const viewportHeight = canvas.clientHeight
+      const newZoom = calculateZoomToFit(paddedBounds, viewportWidth, viewportHeight)
+      const center = getBoundsCenter(paddedBounds)
+
+      setZoom(newZoom)
+      Promise.resolve().then(() => {
+        focusOn(center.x, center.y)
+      })
+    }
+  }, [selectedIds, visibleItems, setZoom, focusOn])
+
+  // Helper: Handle tag selection from tooltip
+  const handleSelectTag = useCallback((tag: Tag) => {
+    tagFilterState.toggleTag(tag)
+  }, [tagFilterState])
+
   // Keyboard shortcuts integration
   useKeyboardShortcuts({
     onPanUp: () => {
@@ -202,12 +292,20 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       pan(amount.x, 0)
     },
     onZoomIn: () => {
-      const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
-      zoom(1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+      if (canvasDimsRef.current.width > 0 && canvasDimsRef.current.height > 0) {
+        const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
+        if (viewport && viewport.width > 0 && viewport.height > 0) {
+          zoom(1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+        }
+      }
     },
     onZoomOut: () => {
-      const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
-      zoom(-1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+      if (canvasDimsRef.current.width > 0 && canvasDimsRef.current.height > 0) {
+        const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
+        if (viewport && viewport.width > 0 && viewport.height > 0) {
+          zoom(-1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+        }
+      }
     },
     onResetZoom: () => reset(),
     onDelete: () => {
@@ -223,10 +321,13 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       const center = getSelectionCenter()
       if (center) focusOn(center.x, center.y)
     },
+    onFitSelection: () => handleFitSelection(),
+    onFitAll: () => handleFitAll(),
     onUndo: () => canUndo && undo(),
     onRedo: () => canRedo && redo(),
     onShowHelp: () => setShowKeyboardRef(true),
-    onToggleTagPanel: () => setIsTagPanelOpen(!isTagPanelOpen)
+    onToggleTagPanel: () => setIsTagPanelOpen(!isTagPanelOpen),
+    onToggleMinimap: () => setIsMinimapVisible(!isMinimapVisible)
   })
 
   // Expose reset method to parent
@@ -705,7 +806,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         canvasWidth={canvasDimsRef.current.width}
         canvasHeight={canvasDimsRef.current.height}
       />
-      <Tooltip item={hoveredItem} position={tooltipPosition} />
+      <Tooltip item={hoveredItem} position={tooltipPosition} onSelectTag={handleSelectTag} />
       <SelectionToolbar
         selectedCount={selectedIds.size}
         onClear={clearSelectionWithHistory}
@@ -716,6 +817,26 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         onDelete={() => {
           clearSelectionWithHistory()
         }}
+      />
+      <Minimap
+        viewport={getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)}
+        loadedItems={tileItems || []}
+        onNavigate={(x, y) => focusOn(x, y)}
+        isVisible={isMinimapVisible}
+      />
+      <ZoomControls
+        onFitAll={handleFitAll}
+        onFitSelection={handleFitSelection}
+        onReset={reset}
+        onZoomIn={() => {
+          const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
+          zoom(1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+        }}
+        onZoomOut={() => {
+          const viewport = getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)
+          zoom(-1, viewport.x + viewport.width / 2, viewport.y + viewport.height / 2)
+        }}
+        hasSelection={selectedIds.size > 0}
       />
       {contextMenu && (
         <ContextMenu
@@ -732,6 +853,9 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
         cameraX={camera.x}
         cameraY={camera.y}
         pointCount={pointCount}
+        visibleCount={visibleItems?.length || 0}
+        selectedCount={selectedIds.size}
+        queryTimeMs={wasmStats?.queryTimeMs}
       />
     </div>
   )

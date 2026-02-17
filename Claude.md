@@ -1031,14 +1031,59 @@ TaskUpdate(taskId="1", status="completed")
    cargo run --example manual_verify_complex --release
    ```
 
-4. **If it works: commit or continue**
-   - Working? Make next small change
-   - Ready to checkpoint? Git commit
+4. **If it works: continue with next change (no commit yet!)**
+   - Working? Make the next small change
+   - Batch all changes - repeat steps 1-3 until feature is complete
+   - Only commit when ALL changes are done and verified
+   - Do NOT commit individual changes during iteration
 
 5. **If it breaks: revert immediately**
    ```bash
    git checkout -- src/cache/compute_engine.rs
    ```
+
+6. **When feature is complete: review all changes with diff**
+   ```bash
+   # See ALL changes together BEFORE committing
+   git diff
+
+   # Verify only intended files are modified
+   git status
+
+   # Check for: debug code, unrelated changes, typos in modified files
+   ```
+
+7. **Final verification before committing**
+   - Run full test suite one more time (MANDATORY):
+     ```bash
+     cargo test -- --test-threads=1
+     ```
+   - Verify: All tests pass, no regressions
+   - Verify: Only your changes in git diff (no unrelated modifications)
+
+8. **Stage changes explicitly and commit**
+   ```bash
+   # Never use `git add .` or `git add -A`
+   git add src/file1.rs src/file2.rs examples/example.rs
+   git add tests/test_file.rs
+
+   # Commit with detailed message
+   git commit -m "$(cat <<'EOF'
+   Implement feature X with clear description
+
+   - Change 1: why this change
+   - Change 2: why this change
+   - Tested: which tests pass
+
+   Co-Authored-By: Claude Sonnet 4.5 <noreply@anthropic.com>
+   EOF
+   )"
+   ```
+
+9. **Push and code review (for shared branches)**
+   - Push to feature branch
+   - Create PR for code review
+   - Get approval before merging to main
 
 **Why Small Iterations:**
 - Know exactly what broke when tests fail
@@ -1056,14 +1101,34 @@ TaskUpdate(taskId="1", status="completed")
 ❌ Get 50 errors, spend 30 minutes debugging
 ```
 
-**Correct Pattern:**
+**Correct Pattern (Complete Workflow):**
 ```
-✅ Change 1 function
-✅ cargo build → 2 errors
-✅ Fix errors
-✅ cargo build → Success
-✅ Run test → Pass
-✅ Commit or continue
+✅ Iteration 1: Edit 1 function
+   └─ cargo build → 2 errors
+   └─ Fix errors
+   └─ cargo build → Success
+   └─ cargo test -- --test-threads=1 → Pass
+
+✅ Iteration 2: Edit another file (related feature)
+   └─ cargo build → Success
+   └─ cargo test -- --test-threads=1 → Pass
+
+✅ Iteration 3: Add test cases
+   └─ cargo build → Success
+   └─ cargo test -- --test-threads=1 → Pass
+
+✅ Feature Complete → Verify Before Commit
+   └─ git diff                          # Review all changes
+   └─ git status                        # Verify clean
+   └─ cargo test -- --test-threads=1   # FINAL test run
+
+✅ Stage and Commit
+   └─ git add src/file1.rs src/file2.rs tests/test.rs
+   └─ git commit -m "Feature description..."
+
+✅ For PRs: Push and get review
+   └─ git push -u origin feature-branch
+   └─ gh pr create
 ```
 
 ### Optimization Thinking Framework

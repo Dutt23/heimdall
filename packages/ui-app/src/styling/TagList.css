@@ -1,0 +1,28 @@
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.tag-list-compact {
+  gap: 4px;
+}
+
+.tag-overflow-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  background: rgba(128, 128, 128, 0.15);
+  color: rgba(128, 128, 128, 1);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tag-list-compact .tag-overflow-badge {
+  padding: 3px 6px;
+  font-size: 10px;
+}

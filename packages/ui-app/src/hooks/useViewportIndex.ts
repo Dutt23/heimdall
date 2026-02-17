@@ -172,39 +172,65 @@ export function useViewportIndex(
 
     try {
       // Calculate viewport bounds
-      const minX = viewport.x
-      const maxX = viewport.x + viewport.width
-      const minY = viewport.y
-      const maxY = viewport.y + viewport.height
+      let minX = viewport.x
+      let maxX = viewport.x + viewport.width
+      let minY = viewport.y
+      let maxY = viewport.y + viewport.height
 
-      // Query WASM index for visible items
-      const queryResultJson = wasmRef.current.query_visible(minX, maxX, minY, maxY)
-      const queryResult: QueryResult = JSON.parse(queryResultJson)
-
-      if (!queryResult.ids || queryResult.ids.length === 0) {
-        return []
+      // Defensive check: ensure bounds are valid (finite, not NaN, not inverted)
+      if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+        console.warn('[useViewportIndex] Invalid viewport bounds (non-finite), skipping query', { minX, maxX, minY, maxY })
+        return tileItems || []
       }
 
-      // Reconstruct u64 IDs from split components
-      const visibleU64Ids = new Set(
-        queryResult.ids.map((lowBits: number) => BigInt(lowBits))
-      )
+      // Ensure min < max (swap if needed)
+      if (minX > maxX) [minX, maxX] = [maxX, minX]
+      if (minY > maxY) [minY, maxY] = [maxY, minY]
 
-      // Map u64 IDs back to TileItems
-      const visible: TileItem[] = []
-      for (const item of tileItems) {
-        const u64Id = idMapperRef.current.getU64(item.id)
-        if (u64Id && visibleU64Ids.has(u64Id & 0xFFFFFFFFn)) {
-          visible.push(item)
+      // Ensure non-zero dimensions (prevent division by zero in WASM)
+      // Also clamp to reasonable bounds to avoid WASM memory issues
+      const MIN_DIMENSION = 0.001
+      const MAX_DIMENSION = 1000000
+
+      if (Math.abs(maxX - minX) < MIN_DIMENSION) maxX = minX + MIN_DIMENSION
+      if (Math.abs(maxY - minY) < MIN_DIMENSION) maxY = minY + MIN_DIMENSION
+
+      // Clamp bounds to prevent extreme values
+      const boundedMinX = Math.max(-MAX_DIMENSION, Math.min(MAX_DIMENSION, minX))
+      const boundedMaxX = Math.max(-MAX_DIMENSION, Math.min(MAX_DIMENSION, maxX))
+      const boundedMinY = Math.max(-MAX_DIMENSION, Math.min(MAX_DIMENSION, minY))
+      const boundedMaxY = Math.max(-MAX_DIMENSION, Math.min(MAX_DIMENSION, maxY))
+
+      try {
+        // Query WASM index for visible items
+        const queryResultJson = wasmRef.current.query_visible(boundedMinX, boundedMaxX, boundedMinY, boundedMaxY)
+        const queryResult: QueryResult = JSON.parse(queryResultJson)
+
+        if (!queryResult.ids || queryResult.ids.length === 0) {
+          return []
         }
+
+        // Reconstruct u64 IDs from split components
+        const visibleU64Ids = new Set(
+          queryResult.ids.map((lowBits: number) => BigInt(lowBits))
+        )
+
+        // Map u64 IDs back to TileItems
+        const visible: TileItem[] = []
+        for (const item of tileItems) {
+          const u64Id = idMapperRef.current.getU64(item.id)
+          if (u64Id && visibleU64Ids.has(u64Id & 0xFFFFFFFFn)) {
+            visible.push(item)
+          }
+        }
+
+        return visible
+      } catch (wasmError) {
+        // WASM query failed - likely memory issue during scroll
+        // Fall back to returning all items to keep UI responsive
+        console.warn('[useViewportIndex] WASM query failed, returning all items:', wasmError)
+        return tileItems || []
       }
-
-      console.log(
-        `[useViewportIndex] Query returned ${visible.length} / ${tileItems.length} visible items ` +
-        `(${(queryResult.queryTimeMs || 0).toFixed(2)}ms)`
-      )
-
-      return visible
     } catch (error) {
       console.error('[useViewportIndex] Failed to query visible items:', error)
       return tileItems || []

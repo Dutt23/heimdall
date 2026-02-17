@@ -15,6 +15,8 @@ export interface KeyboardShortcutsConfig {
   onClearSelection?: () => void
   onSelectAll?: () => void
   onFocusSelection?: () => void
+  onFitSelection?: () => void
+  onFitAll?: () => void
 
   // History controls
   onUndo?: () => void
@@ -23,6 +25,7 @@ export interface KeyboardShortcutsConfig {
   // UI controls
   onShowHelp?: () => void
   onToggleTagPanel?: () => void
+  onToggleMinimap?: () => void
 }
 
 export function useKeyboardShortcuts(config: KeyboardShortcutsConfig) {
@@ -68,9 +71,15 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig) {
       } else if ((e.key === 'a' || e.key === 'A') && (e.metaKey || e.ctrlKey) && config.onSelectAll) {
         e.preventDefault()
         config.onSelectAll()
-      } else if ((e.key === 'f' || e.key === 'F') && config.onFocusSelection) {
+      } else if ((e.key === 'f' || e.key === 'F') && e.shiftKey && config.onFitAll) {
         e.preventDefault()
-        config.onFocusSelection()
+        config.onFitAll()
+      } else if ((e.key === 'f' || e.key === 'F') && config.onFitSelection) {
+        e.preventDefault()
+        config.onFitSelection()
+      } else if ((e.key === 'r' || e.key === 'R') && config.onResetZoom) {
+        e.preventDefault()
+        config.onResetZoom()
       }
       // History: Undo/Redo
       else if (e.key === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey && config.onUndo) {
@@ -93,6 +102,11 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig) {
       else if ((e.key === 't' || e.key === 'T') && config.onToggleTagPanel) {
         e.preventDefault()
         config.onToggleTagPanel()
+      }
+      // UI: Toggle minimap
+      else if ((e.key === 'm' || e.key === 'M') && config.onToggleMinimap) {
+        e.preventDefault()
+        config.onToggleMinimap()
       }
     }
 

@@ -1,0 +1,90 @@
+/**
+ * Minimap Styling - Navigation minimap visualization
+ */
+
+.minimap-container {
+  position: fixed;
+  background: rgba(0, 0, 0, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+  overflow: hidden;
+  z-index: 99;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+}
+
+/* Position variants */
+.minimap-top-right {
+  top: 60px;
+  right: 20px;
+}
+
+.minimap-top-left {
+  top: 60px;
+  left: 20px;
+}
+
+.minimap-bottom-right {
+  bottom: 250px; /* Above zoom controls */
+  right: 20px;
+}
+
+.minimap-bottom-left {
+  bottom: 20px;
+  left: 20px;
+}
+
+/* Header with title and position selector */
+.minimap-header {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: #aaa;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.minimap-title {
+  font-weight: 500;
+  letter-spacing: 0.5px;
+}
+
+.minimap-position-select {
+  font-size: 9px;
+  background: transparent;
+  border: 1px solid rgba(100, 181, 246, 0.3);
+  color: #64b5f6;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: 2px;
+  transition: all 0.15s ease;
+}
+
+.minimap-position-select:hover {
+  border-color: rgba(100, 181, 246, 0.6);
+  background: rgba(100, 181, 246, 0.1);
+}
+
+.minimap-position-select:focus {
+  outline: none;
+  border-color: rgba(100, 181, 246, 0.8);
+  background: rgba(100, 181, 246, 0.15);
+}
+
+/* Canvas rendering area */
+.minimap-canvas {
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+  display: block;
+  background: rgba(30, 30, 30, 0.9);
+}
+
+.minimap-canvas:hover {
+  background: rgba(30, 30, 30, 1);
+}

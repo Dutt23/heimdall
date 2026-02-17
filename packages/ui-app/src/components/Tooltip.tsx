@@ -11,16 +11,20 @@
 
 import { ReactNode } from 'react'
 import ReactDOM from 'react-dom'
-import type { TileItem } from '@heimdall/api-contracts'
+import type { TileItem, Tag } from '@heimdall/api-contracts'
+import { TagList } from './tags'
 import './Tooltip.css'
 
 export interface TooltipProps {
   item: TileItem | null
   position: { x: number; y: number } | null
+  onSelectTag?: (tag: Tag) => void
 }
 
-export function Tooltip({ item, position }: TooltipProps): ReactNode {
+export function Tooltip({ item, position, onSelectTag }: TooltipProps): ReactNode {
   if (!item || !position) return null
+
+  const hasTags = item.tags && item.tags.length > 0
 
   return ReactDOM.createPortal(
     <div
@@ -48,6 +52,20 @@ export function Tooltip({ item, position }: TooltipProps): ReactNode {
             ({item.x.toFixed(1)}, {item.y.toFixed(1)})
           </span>
         </div>
+        {hasTags && (
+          <>
+            <div className="tooltip-separator" />
+            <div className="tooltip-tags-section">
+              <div className="tooltip-label">Tags:</div>
+              <TagList
+                tags={item.tags || []}
+                maxDisplay={3}
+                onSelectTag={onSelectTag}
+                compact
+              />
+            </div>
+          </>
+        )}
       </div>
     </div>,
     document.body
