@@ -1,7 +1,7 @@
 {
   "tool_name": "Read",
-  "tool_input_preview": "{\"file_path\":\"/Users/sdutt/Documents/practice/heimdall/packages/ui-app/src/styling/App.css\",\"limit\":50}",
-  "error": "File does not exist. Note: your current working directory is /Users/sdutt/Documents/practice/heimdall.",
-  "timestamp": "2026-03-30T07:51:05.522Z",
-  "retry_count": 2
+  "tool_input_preview": "{\"file_path\":\"/Users/sdutt/.claude/projects/-Users-sdutt-Documents-practice-heimdall/a7787410-5567-4cc9-944c-0126f0fc8404/tool-results/bf90k0wcg.txt\"}",
+  "error": "File content (272.1KB) exceeds maximum allowed size (256KB). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file.",
+  "timestamp": "2026-03-30T08:08:35.550Z",
+  "retry_count": 1
 }

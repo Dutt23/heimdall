@@ -292,14 +292,32 @@
   "hotPaths": [
     {
       "path": "",
-      "accessCount": 7,
-      "lastAccessed": 1774856330752,
+      "accessCount": 10,
+      "lastAccessed": 1774857607000,
       "type": "directory"
+    },
+    {
+      "path": "packages/viewport-wasm/src/index.rs",
+      "accessCount": 7,
+      "lastAccessed": 1774857706458,
+      "type": "file"
     },
     {
       "path": "packages/ui-app/src/styling/Minimap.css",
       "accessCount": 5,
       "lastAccessed": 1774857162458,
+      "type": "file"
+    },
+    {
+      "path": "packages/auth-service/Cargo.toml",
+      "accessCount": 5,
+      "lastAccessed": 1774857684353,
+      "type": "file"
+    },
+    {
+      "path": "packages/viewport-wasm/src/lib.rs",
+      "accessCount": 5,
+      "lastAccessed": 1774857806262,
       "type": "file"
     },
     {
@@ -318,6 +336,24 @@
       "path": "packages/ui-app/src/App.css",
       "accessCount": 4,
       "lastAccessed": 1774857183578,
+      "type": "file"
+    },
+    {
+      "path": "packages/viewport-wasm/Cargo.toml",
+      "accessCount": 4,
+      "lastAccessed": 1774857620926,
+      "type": "file"
+    },
+    {
+      "path": "packages/data-client/package.json",
+      "accessCount": 4,
+      "lastAccessed": 1774857621473,
+      "type": "file"
+    },
+    {
+      "path": "packages/heimdall-core/src/partition.rs",
+      "accessCount": 4,
+      "lastAccessed": 1774857782666,
       "type": "file"
     },
     {
@@ -345,27 +381,27 @@
       "type": "file"
     },
     {
-      "path": "packages/data-client/package.json",
-      "accessCount": 2,
-      "lastAccessed": 1774851859114,
-      "type": "file"
-    },
-    {
-      "path": "packages/auth-service/Cargo.toml",
-      "accessCount": 2,
-      "lastAccessed": 1774851861871,
-      "type": "file"
-    },
-    {
       "path": "packages/heimdall-core/Cargo.toml",
-      "accessCount": 2,
-      "lastAccessed": 1774851862214,
+      "accessCount": 3,
+      "lastAccessed": 1774857610548,
       "type": "file"
     },
     {
-      "path": "packages/viewport-wasm/Cargo.toml",
-      "accessCount": 2,
-      "lastAccessed": 1774851862487,
+      "path": "packages/auth-service/src/cache/compute_engine.rs",
+      "accessCount": 3,
+      "lastAccessed": 1774857621762,
+      "type": "file"
+    },
+    {
+      "path": "packages/heimdall-core/src/coords.rs",
+      "accessCount": 3,
+      "lastAccessed": 1774857693540,
+      "type": "file"
+    },
+    {
+      "path": "packages/viewport-wasm/src/layout.rs",
+      "accessCount": 3,
+      "lastAccessed": 1774857730359,
       "type": "file"
     },
     {
@@ -402,6 +438,78 @@
       "path": "feature/style-guidance.md",
       "accessCount": 2,
       "lastAccessed": 1774856338097,
+      "type": "file"
+    },
+    {
+      "path": "packages/data-client/src/index.ts",
+      "accessCount": 2,
+      "lastAccessed": 1774857591747,
+      "type": "file"
+    },
+    {
+      "path": "packages/data-client/src/cache.ts",
+      "accessCount": 2,
+      "lastAccessed": 1774857591948,
+      "type": "file"
+    },
+    {
+      "path": "packages/data-client/src/types.ts",
+      "accessCount": 2,
+      "lastAccessed": 1774857592070,
+      "type": "file"
+    },
+    {
+      "path": "packages/heimdall-core/src/lib.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857603753,
+      "type": "file"
+    },
+    {
+      "path": "packages/heimdall-core/src/types.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857610108,
+      "type": "file"
+    },
+    {
+      "path": "packages/auth-service/src/api/compute_pairs.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857610718,
+      "type": "file"
+    },
+    {
+      "path": "packages/ui-app/package.json",
+      "accessCount": 2,
+      "lastAccessed": 1774857611595,
+      "type": "file"
+    },
+    {
+      "path": "packages/auth-service/src/api/handlers.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857617026,
+      "type": "file"
+    },
+    {
+      "path": "packages/auth-service/src/lib.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857617349,
+      "type": "file"
+    },
+    {
+      "path": "packages/auth-service/src/main.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857635304,
+      "type": "file"
+    },
+    {
+      "path": "packages/auth-service/src/config.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857650092,
+      "type": "file"
+    },
+    {
+      "path": "packages/auth-service/src/api/bitmap_handlers.rs",
+      "accessCount": 2,
+      "lastAccessed": 1774857656625,
       "type": "file"
     },
     {
@@ -447,42 +555,6 @@
       "type": "file"
     },
     {
-      "path": "packages/auth-service/src/lib.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851855241,
-      "type": "file"
-    },
-    {
-      "path": "packages/heimdall-core/src/lib.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851857528,
-      "type": "file"
-    },
-    {
-      "path": "packages/viewport-wasm/src/lib.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851858154,
-      "type": "file"
-    },
-    {
-      "path": "packages/data-client/src/index.ts",
-      "accessCount": 1,
-      "lastAccessed": 1774851858197,
-      "type": "file"
-    },
-    {
-      "path": "packages/auth-service/src/main.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851858249,
-      "type": "file"
-    },
-    {
-      "path": "packages/ui-app/package.json",
-      "accessCount": 1,
-      "lastAccessed": 1774851858846,
-      "type": "file"
-    },
-    {
       "path": "packages/api-contracts/package.json",
       "accessCount": 1,
       "lastAccessed": 1774851858903,
@@ -501,81 +573,9 @@
       "type": "file"
     },
     {
-      "path": "packages/heimdall-core/src/coords.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851864484,
-      "type": "file"
-    },
-    {
-      "path": "packages/heimdall-core/src/partition.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851864724,
-      "type": "file"
-    },
-    {
-      "path": "packages/viewport-wasm/src/index.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851865195,
-      "type": "file"
-    },
-    {
-      "path": "packages/data-client/src/cache.ts",
-      "accessCount": 1,
-      "lastAccessed": 1774851865420,
-      "type": "file"
-    },
-    {
-      "path": "packages/data-client/src/types.ts",
-      "accessCount": 1,
-      "lastAccessed": 1774851865526,
-      "type": "file"
-    },
-    {
-      "path": "packages/auth-service/src/api/handlers.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851868420,
-      "type": "file"
-    },
-    {
-      "path": "packages/auth-service/src/cache/compute_engine.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851868910,
-      "type": "file"
-    },
-    {
-      "path": "packages/auth-service/src/api/compute_pairs.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851872812,
-      "type": "file"
-    },
-    {
       "path": "packages/api-contracts/src/README.md",
       "accessCount": 1,
       "lastAccessed": 1774851873250,
-      "type": "file"
-    },
-    {
-      "path": "packages/auth-service/src/api/bitmap_handlers.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851876599,
-      "type": "file"
-    },
-    {
-      "path": "packages/auth-service/src/config.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851876934,
-      "type": "file"
-    },
-    {
-      "path": "packages/heimdall-core/src/types.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851881287,
-      "type": "file"
-    },
-    {
-      "path": "packages/viewport-wasm/src/layout.rs",
-      "accessCount": 1,
-      "lastAccessed": 1774851881372,
       "type": "file"
     },
     {

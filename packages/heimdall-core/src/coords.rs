@@ -166,4 +166,137 @@ mod tests {
         assert!(distance_sq > 0);
         assert!(distance_sq <= radius_sq * 2); // Allow 2x tolerance for rounding
     }
+
+    // --- New: Scale and Precision Tests ---
+
+    #[test]
+    fn test_partition_coords_different_ids_differ() {
+        // Two distinct IDs should (almost always) produce different coordinates
+        let c1 = partition_coords(PartitionId(1), 0);
+        let c2 = partition_coords(PartitionId(2), 0);
+        // At level 0 spacing is huge so they may land in same cell; check at least one axis differs
+        assert!(c1.x != c2.x || c1.y != c2.y);
+    }
+
+    #[test]
+    fn test_partition_coords_within_world_bounds() {
+        // Coordinates should stay within [-2^32, +2^32] even with jitter applied
+        let (min_x, min_y, max_x, max_y) = crate::coords::world_bounds();
+        for id in [0u64, 1, 42, 999, 1_000_000, u64::MAX / 2] {
+            let c = partition_coords(PartitionId(id), 0);
+            assert!(c.x >= min_x * 2 && c.x <= max_x * 2,
+                "x out of extended bounds for id={}: {}", id, c.x);
+            assert!(c.y >= min_y * 2 && c.y <= max_y * 2,
+                "y out of extended bounds for id={}: {}", id, c.y);
+        }
+    }
+
+    #[test]
+    fn test_base_spacing_halves_each_level() {
+        // Each level should halve the spacing (until it saturates at 1)
+        for level in 0u8..24 {
+            let s_current = base_spacing(level);
+            let s_next = base_spacing(level + 1);
+            if s_current > 1 {
+                assert_eq!(s_current / 2, s_next,
+                    "spacing did not halve at level {}: {} vs {}", level, s_current, s_next);
+            }
+        }
+    }
+
+    #[test]
+    fn test_base_spacing_at_deep_level_is_one() {
+        // At S0 and beyond, spacing should clamp to 1
+        assert_eq!(base_spacing(S0 as u8), 1);
+        assert_eq!(base_spacing(S0 as u8 + 1), 1);
+        assert_eq!(base_spacing(255), 1);
+    }
+
+    #[test]
+    fn test_partition_coords_level_finer_than_level_coarser() {
+        // Snapped coordinates at level 5 should be closer together than level 0
+        let spacing_0 = base_spacing(0);
+        let spacing_5 = base_spacing(5);
+        assert!(spacing_5 < spacing_0);
+        // Fine level spreads IDs within a tighter grid
+        let c0 = partition_coords(PartitionId(100), 0);
+        let c5 = partition_coords(PartitionId(100), 5);
+        // Different levels → different snapping → typically different coordinates
+        // (at minimum we verify neither panics and both are deterministic)
+        assert_eq!(c0, partition_coords(PartitionId(100), 0));
+        assert_eq!(c5, partition_coords(PartitionId(100), 5));
+    }
+
+    #[test]
+    fn test_billion_node_scale_determinism() {
+        // IDs in the billion range should produce stable, deterministic coords
+        for id in [1_000_000_000u64, 2_000_000_000, 5_000_000_000, u64::MAX - 1] {
+            let c1 = partition_coords(PartitionId(id), 0);
+            let c2 = partition_coords(PartitionId(id), 0);
+            assert_eq!(c1, c2, "non-deterministic for id={}", id);
+        }
+    }
+
+    #[test]
+    fn test_billion_node_scale_multi_level() {
+        // Same large ID at multiple levels should remain deterministic
+        let id = PartitionId(1_234_567_890);
+        for level in 0u8..10 {
+            let c1 = partition_coords(id, level);
+            let c2 = partition_coords(id, level);
+            assert_eq!(c1, c2, "non-deterministic at level={}", level);
+        }
+    }
+
+    #[test]
+    fn test_child_placement_deterministic() {
+        let parent = WorldCoords { x: 1_000_000, y: -500_000 };
+        let child = PartitionId(77);
+        let pos1 = child_placement(parent, child, 2);
+        let pos2 = child_placement(parent, child, 2);
+        assert_eq!(pos1, pos2);
+    }
+
+    #[test]
+    fn test_child_placement_different_children_differ() {
+        let parent = WorldCoords { x: 0, y: 0 };
+        let child_a = child_placement(parent, PartitionId(1), 1);
+        let child_b = child_placement(parent, PartitionId(2), 1);
+        assert!(child_a.x != child_b.x || child_a.y != child_b.y);
+    }
+
+    #[test]
+    fn test_child_placement_non_zero_parent() {
+        // Child placement from a non-origin parent should be offset from that parent
+        let parent = WorldCoords { x: 10_000_000, y: 20_000_000 };
+        let child = child_placement(parent, PartitionId(5), 1);
+        // Child must be at a different position than the parent
+        assert!(child.x != parent.x || child.y != parent.y);
+    }
+
+    #[test]
+    fn test_coordinate_normalization_large_id_spread() {
+        // 100 sequential large IDs should land at distinct snapped positions (no mass collision)
+        use std::collections::HashSet;
+        let base = 1_000_000_000u64;
+        let coords: HashSet<(i64, i64)> = (0u64..100)
+            .map(|i| {
+                let c = partition_coords(PartitionId(base + i), 3);
+                (c.x, c.y)
+            })
+            .collect();
+        // At least 50% distinct (some collisions at coarse levels are expected)
+        assert!(coords.len() >= 50,
+            "too many coordinate collisions: only {} distinct out of 100", coords.len());
+    }
+
+    #[test]
+    fn test_lod_spacing_ratio() {
+        // LOD: each level should provide 2x more detail (half the spacing)
+        let s0 = base_spacing(0) as f64;
+        let s1 = base_spacing(1) as f64;
+        let s2 = base_spacing(2) as f64;
+        assert!((s0 / s1 - 2.0).abs() < 0.01, "level 0→1 ratio should be 2x");
+        assert!((s1 / s2 - 2.0).abs() < 0.01, "level 1→2 ratio should be 2x");
+    }
 }

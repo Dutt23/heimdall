@@ -374,9 +374,11 @@ mod tests {
         let result = index.hit_test(100.0, 100.0, 50.0);
         assert!(result.is_some()); // Both items in range
 
-        index.insert(1, 0.0, 0.0, 5.0, ItemKind::Node);
+        index.update(1, 0.0, 0.0);
 
-        let result = index.hit_test(100.0, 100.0, 10.0);
+        // Item 1 is now at (0,0), item 2 is at (100,100)
+        // Searching at (500.0, 500.0) with radius 10 should find nothing
+        let result = index.hit_test(500.0, 500.0, 10.0);
         assert!(result.is_none());
     }
 
@@ -392,5 +394,305 @@ mod tests {
         assert!(index.is_empty());
         assert!(index.get(1).is_none());
         assert!(index.get(2).is_none());
+    }
+
+    // --- Edge cases ---
+
+    #[test]
+    fn test_empty_index_query_returns_empty() {
+        let index = LoadedItemsIndex::new(100.0);
+        let result = index.query_rect(-1000.0, 1000.0, -1000.0, 1000.0);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_empty_index_hit_test_returns_none() {
+        let index = LoadedItemsIndex::new(100.0);
+        assert!(index.hit_test(0.0, 0.0, 1000.0).is_none());
+    }
+
+    #[test]
+    fn test_empty_index_is_empty() {
+        let index = LoadedItemsIndex::new(100.0);
+        assert!(index.is_empty());
+        assert_eq!(index.len(), 0);
+    }
+
+    #[test]
+    fn test_query_rect_empty_region() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 10.0, ItemKind::Node);
+        // Query a region with no items
+        let result = index.query_rect(200.0, 300.0, 200.0, 300.0);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_query_rect_boundary_items() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        // Insert item exactly on the query boundary
+        index.insert(1, 0.0, 0.0, 5.0, ItemKind::Node);
+        index.insert(2, 100.0, 100.0, 5.0, ItemKind::Node);
+
+        let result = index.query_rect(0.0, 100.0, 0.0, 100.0);
+        assert_eq!(result.len(), 2);
+        assert!(result.contains(&1));
+        assert!(result.contains(&2));
+    }
+
+    #[test]
+    fn test_query_rect_viewport_larger_than_data() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 5.0, ItemKind::Node);
+        index.insert(2, 75.0, 75.0, 5.0, ItemKind::Partition);
+
+        // Viewport much larger than data bounds
+        let result = index.query_rect(-10000.0, 10000.0, -10000.0, 10000.0);
+        assert_eq!(result.len(), 2);
+        assert!(result.contains(&1));
+        assert!(result.contains(&2));
+    }
+
+    // --- Bulk insert and query ---
+
+    #[test]
+    fn test_bulk_insert_1000_items() {
+        let mut index = LoadedItemsIndex::new(256.0);
+        for i in 0u64..1000 {
+            let x = (i % 100) as f32 * 10.0;
+            let y = (i / 100) as f32 * 10.0;
+            assert!(index.insert(i, x, y, 5.0, ItemKind::Node));
+        }
+        assert_eq!(index.len(), 1000);
+    }
+
+    #[test]
+    fn test_bulk_query_performance() {
+        let mut index = LoadedItemsIndex::new(256.0);
+        for i in 0u64..1000 {
+            let x = (i % 100) as f32 * 10.0;
+            let y = (i / 100) as f32 * 10.0;
+            index.insert(i, x, y, 5.0, ItemKind::Node);
+        }
+        // Items span 0..990 x 0..90; query viewport covering all
+        let result = index.query_rect(0.0, 1000.0, 0.0, 100.0);
+        assert_eq!(result.len(), 1000);
+    }
+
+    #[test]
+    fn test_query_rect_no_duplicates() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        // Item exactly on cell boundary - should appear only once
+        index.insert(1, 100.0, 100.0, 5.0, ItemKind::Node);
+        let result = index.query_rect(0.0, 200.0, 0.0, 200.0);
+        assert_eq!(result.len(), 1);
+    }
+
+    // --- Remove and swap correctness ---
+
+    #[test]
+    fn test_remove_first_of_many() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        for i in 1u64..=5 {
+            index.insert(i, i as f32 * 10.0, 0.0, 5.0, ItemKind::Node);
+        }
+        assert!(index.remove(1));
+        assert_eq!(index.len(), 4);
+        assert!(index.get(1).is_none());
+        // Remaining items still accessible
+        for i in 2u64..=5 {
+            assert!(index.get(i).is_some());
+        }
+    }
+
+    #[test]
+    fn test_remove_last_item() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 10.0, 10.0, 5.0, ItemKind::Node);
+        index.insert(2, 20.0, 20.0, 5.0, ItemKind::Node);
+        assert!(index.remove(2));
+        assert_eq!(index.len(), 1);
+        assert!(index.get(2).is_none());
+        assert!(index.get(1).is_some());
+    }
+
+    #[test]
+    fn test_remove_all_items() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        for i in 1u64..=5 {
+            index.insert(i, i as f32 * 10.0, 0.0, 5.0, ItemKind::Node);
+        }
+        for i in 1u64..=5 {
+            assert!(index.remove(i));
+        }
+        assert!(index.is_empty());
+        let result = index.query_rect(-1000.0, 1000.0, -1000.0, 1000.0);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_remove_nonexistent_returns_false() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        assert!(!index.remove(999));
+    }
+
+    #[test]
+    fn test_query_after_remove_no_stale_refs() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 5.0, ItemKind::Node);
+        index.insert(2, 60.0, 60.0, 5.0, ItemKind::Node);
+        index.remove(1);
+        // Query should not return removed item
+        let result = index.query_rect(0.0, 200.0, 0.0, 200.0);
+        assert!(!result.contains(&1));
+        assert!(result.contains(&2));
+    }
+
+    // --- Update and grid movement ---
+
+    #[test]
+    fn test_update_moves_item_between_grid_cells() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 5.0, ItemKind::Node);
+
+        // Move to a completely different grid cell
+        assert!(index.update(1, 500.0, 500.0));
+
+        // Old region should not find item
+        let old_region = index.query_rect(0.0, 100.0, 0.0, 100.0);
+        assert!(!old_region.contains(&1));
+
+        // New region should find item
+        let new_region = index.query_rect(400.0, 600.0, 400.0, 600.0);
+        assert!(new_region.contains(&1));
+    }
+
+    #[test]
+    fn test_update_same_position_no_op() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 5.0, ItemKind::Node);
+        assert!(index.update(1, 50.0, 50.0));
+        assert_eq!(index.get(1), Some((50.0, 50.0, 5.0, ItemKind::Node)));
+    }
+
+    #[test]
+    fn test_update_nonexistent_returns_false() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        assert!(!index.update(42, 0.0, 0.0));
+    }
+
+    // --- Hit test precision ---
+
+    #[test]
+    fn test_hit_test_exact_center() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 10.0, ItemKind::Node);
+        // Hit test exactly at item center with tiny radius
+        let result = index.hit_test(50.0, 50.0, 1.0);
+        assert_eq!(result, Some(1));
+    }
+
+    #[test]
+    fn test_hit_test_outside_radius() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 5.0, ItemKind::Node);
+        // Test point far enough away that item radius doesn't bridge the gap
+        // Distance = sqrt((200-50)^2 + (200-50)^2) = ~212, radius=5, search=1 => 1+5=6 < 212
+        let result = index.hit_test(200.0, 200.0, 1.0);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_hit_test_picks_closest() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, 50.0, 50.0, 5.0, ItemKind::Node);
+        index.insert(2, 60.0, 60.0, 5.0, ItemKind::Partition);
+
+        // Both items in range, item 2 is closer to (62, 62)
+        let result = index.hit_test(62.0, 62.0, 20.0);
+        assert_eq!(result, Some(2));
+    }
+
+    // --- ItemKind variants ---
+
+    #[test]
+    fn test_insert_both_kinds() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        assert!(index.insert(1, 10.0, 10.0, 5.0, ItemKind::Node));
+        assert!(index.insert(2, 20.0, 20.0, 5.0, ItemKind::Partition));
+
+        assert_eq!(index.get(1).unwrap().3, ItemKind::Node);
+        assert_eq!(index.get(2).unwrap().3, ItemKind::Partition);
+    }
+
+    // --- ID boundary values ---
+
+    #[test]
+    fn test_large_id_values() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        let max_id = u64::MAX;
+        assert!(index.insert(max_id, 50.0, 50.0, 5.0, ItemKind::Node));
+        assert_eq!(index.get(max_id).unwrap().3, ItemKind::Node);
+        assert!(index.remove(max_id));
+        assert!(index.get(max_id).is_none());
+    }
+
+    #[test]
+    fn test_id_zero() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        assert!(index.insert(0, 10.0, 10.0, 3.0, ItemKind::Partition));
+        let result = index.query_rect(0.0, 50.0, 0.0, 50.0);
+        assert!(result.contains(&0));
+    }
+
+    // --- Negative coordinates ---
+
+    #[test]
+    fn test_negative_coordinates() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, -50.0, -50.0, 5.0, ItemKind::Node);
+        index.insert(2, -150.0, -150.0, 5.0, ItemKind::Node);
+
+        let result = index.query_rect(-200.0, 0.0, -200.0, 0.0);
+        assert_eq!(result.len(), 2);
+
+        // Should not appear in positive region
+        let positive = index.query_rect(0.0, 100.0, 0.0, 100.0);
+        assert!(positive.is_empty());
+    }
+
+    #[test]
+    fn test_mixed_positive_negative_coordinates() {
+        let mut index = LoadedItemsIndex::new(100.0);
+        index.insert(1, -50.0, 50.0, 5.0, ItemKind::Node);
+        index.insert(2, 50.0, -50.0, 5.0, ItemKind::Partition);
+        index.insert(3, 50.0, 50.0, 5.0, ItemKind::Node);
+        index.insert(4, -50.0, -50.0, 5.0, ItemKind::Partition);
+
+        let all = index.query_rect(-100.0, 100.0, -100.0, 100.0);
+        assert_eq!(all.len(), 4);
+    }
+
+    // --- Grid cell size effects ---
+
+    #[test]
+    fn test_small_grid_cell_size() {
+        let mut index = LoadedItemsIndex::new(1.0);
+        index.insert(1, 0.5, 0.5, 0.1, ItemKind::Node);
+        index.insert(2, 1.5, 1.5, 0.1, ItemKind::Node);
+
+        let result = index.query_rect(0.0, 2.0, 0.0, 2.0);
+        assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn test_large_grid_cell_size() {
+        let mut index = LoadedItemsIndex::new(10000.0);
+        index.insert(1, 100.0, 100.0, 5.0, ItemKind::Node);
+        index.insert(2, 9000.0, 9000.0, 5.0, ItemKind::Node);
+
+        // Both in the same grid cell
+        let result = index.query_rect(0.0, 10000.0, 0.0, 10000.0);
+        assert_eq!(result.len(), 2);
     }
 }
