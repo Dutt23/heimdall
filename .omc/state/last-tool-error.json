@@ -1,0 +1,7 @@
+{
+  "tool_name": "Read",
+  "tool_input_preview": "{\"file_path\":\"/Users/sdutt/Documents/practice/heimdall/packages/ui-app/src/styling/App.css\",\"limit\":50}",
+  "error": "File does not exist. Note: your current working directory is /Users/sdutt/Documents/practice/heimdall.",
+  "timestamp": "2026-03-30T07:51:05.522Z",
+  "retry_count": 2
+}

@@ -12,7 +12,7 @@ import React, { useRef, useEffect, useMemo, useCallback } from 'react'
 import type { TileItem } from '@heimdall/api-contracts'
 import type { Viewport } from '../hooks/useCamera'
 import { calculateLoadedBounds } from '../utils/bounds'
-import './Minimap.css'
+import '../styling/Minimap.css'
 
 interface MinimapProps {
   viewport: Viewport

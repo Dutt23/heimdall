@@ -102,6 +102,7 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
   const lastMouseRef = useRef({ x: 0, y: 0 })
   const clickStartRef = useRef<{ x: number; y: number } | null>(null)
   const inRectSelectModeRef = useRef(false)
+  const selectionRectRef = useRef<{ startX: number; startY: number; endX: number; endY: number } | null>(null)
 
   // Load tiles based on viewport and zoom
   // Use CSS dimensions for viewport calculation (consistent with pan)
@@ -155,6 +156,11 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     tagIndex,
     tagFilterState.filterMode
   )
+
+  // Keep selection rect ref in sync with state (for event handler closures)
+  useEffect(() => {
+    selectionRectRef.current = selectionRect
+  }, [selectionRect])
 
   // Auto-fit to loaded data on initial load
   useEffect(() => {
@@ -273,8 +279,8 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     tagFilterState.toggleTag(tag)
   }, [tagFilterState])
 
-  // Keyboard shortcuts integration
-  useKeyboardShortcuts({
+  // Memoize keyboard shortcuts config to prevent re-registering listeners on every render
+  const keyboardConfig = useMemo(() => ({
     onPanUp: () => {
       const amount = getPanAmount()
       pan(0, -amount.y)
@@ -326,9 +332,12 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
     onUndo: () => canUndo && undo(),
     onRedo: () => canRedo && redo(),
     onShowHelp: () => setShowKeyboardRef(true),
-    onToggleTagPanel: () => setIsTagPanelOpen(!isTagPanelOpen),
-    onToggleMinimap: () => setIsMinimapVisible(!isMinimapVisible)
-  })
+    onToggleTagPanel: () => setIsTagPanelOpen(prev => !prev),
+    onToggleMinimap: () => setIsMinimapVisible(prev => !prev)
+  }), [getPanAmount, pan, zoom, reset, selectedIds, clearSelectionWithHistory, visibleItems, selectMultiple, getSelectionCenter, focusOn, handleFitSelection, handleFitAll, canUndo, undo, canRedo, redo, getViewport])
+
+  // Keyboard shortcuts integration
+  useKeyboardShortcuts(keyboardConfig)
 
   // Expose reset method to parent
   useImperativeHandle(ref, () => ({
@@ -552,9 +561,9 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
       isDraggingRef.current = false
       canvas.style.cursor = 'grab'
 
-      if (inRectSelectModeRef.current && selectionRect && tileItems) {
+      if (inRectSelectModeRef.current && selectionRectRef.current && tileItems) {
         // Complete rectangle selection
-        selectRect(tileItems, selectionRect.startX, selectionRect.startY, selectionRect.endX, selectionRect.endY)
+        selectRect(tileItems, selectionRectRef.current.startX, selectionRectRef.current.startY, selectionRectRef.current.endX, selectionRectRef.current.endY)
         setSelectionRect(null)
         inRectSelectModeRef.current = false
       } else if (clickStartRef.current) {
@@ -818,6 +827,29 @@ export const Canvas = React.forwardRef<any, CanvasProps>(({ onViewportChange }, 
           clearSelectionWithHistory()
         }}
       />
+      {/* Minimap Toggle Button */}
+      <button
+        onClick={() => setIsMinimapVisible(prev => !prev)}
+        title="Toggle minimap (M)"
+        style={{
+          position: 'fixed',
+          top: 20,
+          right: 20,
+          background: isMinimapVisible ? 'rgba(100, 181, 246, 0.2)' : 'rgba(0, 0, 0, 0.8)',
+          border: isMinimapVisible ? '1px solid rgba(100, 181, 246, 0.8)' : '1px solid rgba(255, 255, 255, 0.2)',
+          color: isMinimapVisible ? '#64b5f6' : '#aaa',
+          padding: '6px 10px',
+          borderRadius: 4,
+          cursor: 'pointer',
+          fontSize: 12,
+          fontFamily: 'monospace',
+          zIndex: 101,
+          transition: 'all 0.2s ease'
+        }}
+      >
+        🗺 Map
+      </button>
+
       <Minimap
         viewport={getViewport(canvasDimsRef.current.width, canvasDimsRef.current.height)}
         loadedItems={tileItems || []}

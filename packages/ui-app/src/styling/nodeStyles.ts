@@ -2,30 +2,41 @@ import { Tag } from '@heimdall/api-contracts'
 
 /**
  * Node color in RGBA format (normalized to 0.0-1.0 range)
+ * All colors derived from unified design system tokens
  */
 export type NodeColor = [number, number, number, number]
 
 /**
+ * Hex to RGB normalized (0.0-1.0) conversion helper
+ */
+function hexToNorm(hex: string): [number, number, number] {
+  const r = parseInt(hex.substring(0, 2), 16) / 255
+  const g = parseInt(hex.substring(2, 4), 16) / 255
+  const b = parseInt(hex.substring(4, 6), 16) / 255
+  return [r, g, b]
+}
+
+/**
  * Default colors for node types/kinds
- * PARTITION bubbles use a distinct blue color
- * NODE representatives use type-based colors
+ * From design system tokens: --color-node-partition
  */
 export const DEFAULT_NODE_COLORS: Record<string, NodeColor> = {
-  PARTITION: [100 / 255, 150 / 255, 255 / 255, 1], // Light blue for partitions
+  PARTITION: [...hexToNorm('6496ff'), 1], // Light blue for partitions (design system compat)
   default: [1, 1, 1, 1] // White fallback
 }
 
 /**
  * Tag key colors for visual distinction
+ * All values from unified design system tokens
  */
 const TAG_KEY_COLORS: Record<string, NodeColor> = {
-  company: [59 / 255, 130 / 255, 246 / 255, 1], // Blue (#3b82f6)
-  priority: [239 / 255, 68 / 255, 68 / 255, 1], // Red (#ef4444)
-  type: [16 / 255, 185 / 255, 129 / 255, 1], // Green (#10b981)
-  status: [245 / 255, 158 / 255, 11 / 255, 1], // Amber (#f59e0b)
-  department: [168 / 255, 85 / 255, 247 / 255, 1], // Purple (#a855f7)
-  team: [236 / 255, 72 / 255, 153 / 255, 1], // Pink (#ec4899)
-  environment: [14 / 255, 165 / 255, 233 / 255, 1] // Sky blue (#0ea5e9)
+  company: [...hexToNorm('3b82f6'), 1],    // --color-tag-company
+  priority: [...hexToNorm('ef4444'), 1],   // --color-tag-priority
+  type: [...hexToNorm('10b981'), 1],       // --color-tag-type
+  status: [...hexToNorm('f59e0b'), 1],     // --color-tag-status
+  department: [...hexToNorm('a855f7'), 1], // --color-tag-department
+  team: [...hexToNorm('ec4899'), 1],       // --color-tag-team
+  environment: [...hexToNorm('0ea5e9'), 1] // --color-tag-environment
 }
 
 /**

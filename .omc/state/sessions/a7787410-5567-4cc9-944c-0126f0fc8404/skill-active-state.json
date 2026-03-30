@@ -1,0 +1,10 @@
+{
+  "active": true,
+  "skill_name": "omc-setup",
+  "session_id": "a7787410-5567-4cc9-944c-0126f0fc8404",
+  "started_at": "2026-03-30T06:16:48.710Z",
+  "last_checked_at": "2026-03-30T06:16:48.710Z",
+  "reinforcement_count": 0,
+  "max_reinforcements": 5,
+  "stale_ttl_ms": 900000
+}

@@ -24,10 +24,11 @@ export function calculateLoadedBounds(items: TileItem[]): Bounds | null {
   let maxY = -Infinity
 
   for (const item of items) {
-    minX = Math.min(minX, item.x)
-    maxX = Math.max(maxX, item.x)
-    minY = Math.min(minY, item.y)
-    maxY = Math.max(maxY, item.y)
+    const radius = item.radius || 5
+    minX = Math.min(minX, item.x - radius)
+    maxX = Math.max(maxX, item.x + radius)
+    minY = Math.min(minY, item.y - radius)
+    maxY = Math.max(maxY, item.y + radius)
   }
 
   return { minX, maxX, minY, maxY }

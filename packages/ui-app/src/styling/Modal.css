@@ -8,44 +8,44 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 10002;
-  animation: fade-in 0.2s ease-out;
+  z-index: var(--z-modal);
+  animation: fade-in var(--duration-normal) var(--easing-ease-out);
 }
 
 .modal-content {
-  background: rgba(20, 20, 20, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 8px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
   max-width: 600px;
   width: 90%;
   max-height: 80vh;
   overflow-y: auto;
-  animation: slide-up 0.3s ease-out;
+  animation: slide-up var(--duration-slow) var(--easing-ease-out);
 }
 
 .modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 20px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding: var(--spacing-lg);
+  border-bottom: 1px solid var(--color-border);
   position: sticky;
   top: 0;
-  background: rgba(20, 20, 20, 0.95);
+  background: var(--color-bg-elevated);
 }
 
 .modal-header h2 {
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: #fff;
+  font-size: var(--font-size-subheading);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text-primary);
 }
 
 .modal-close {
   background: transparent;
   border: none;
-  color: #aaa;
+  color: var(--color-text-muted);
   font-size: 24px;
   cursor: pointer;
   padding: 0;
@@ -54,17 +54,17 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
-  transition: all 0.15s ease;
+  border-radius: var(--radius-md);
+  transition: all var(--duration-fast) var(--easing-ease-out);
 }
 
 .modal-close:hover {
   background: rgba(255, 255, 255, 0.1);
-  color: #fff;
+  color: var(--color-text-primary);
 }
 
 .modal-body {
-  padding: 20px;
+  padding: var(--spacing-lg);
 }
 
 @keyframes fade-in {
