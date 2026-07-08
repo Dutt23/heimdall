@@ -58,10 +58,12 @@ rayon = "1.8"
 metrics = "0.21"
 metrics-exporter-prometheus = "0.13"
 
+# Shared schema parsing/validation/codegen
+heimdall-schema-gen = { path = "../heimdall-schema-gen" }
+
 [build-dependencies]
-# Build script needs these for schema code generation
-serde = { version = "1", features = ["derive"] }
-serde_yaml = "0.9"
+# Build script uses the shared schema generator crate
+heimdall-schema-gen = { path = "../heimdall-schema-gen" }
 
 [dev-dependencies]
 mockito = "1"

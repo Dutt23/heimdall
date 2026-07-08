@@ -3,6 +3,7 @@ members = [
     "packages/auth-service",
     "packages/heimdall-core",
     "packages/heimdall-exploration-plane",
+    "packages/heimdall-schema-gen",
     "packages/viewport-wasm",
 ]
 

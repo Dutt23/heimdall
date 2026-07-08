@@ -1,6 +1,6 @@
 // Schema validation - ensures schema is internally consistent
 
-use super::types::{Schema, StorageStrategy};
+use crate::types::{Schema, StorageStrategy};
 use std::collections::{HashSet, HashMap};
 
 #[derive(Debug, Clone, PartialEq)]

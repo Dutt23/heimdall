@@ -1,14 +1,9 @@
-// Schema module for code generation
-// Parses schema.yaml and generates Rust code at build time
+// Schema module - re-exports from the shared heimdall-schema-gen crate.
+// The parsing, validation, and code generation logic lives there so it can
+// be shared between this lib and build.rs without duplication.
 
-pub mod codegen;
-pub mod types;
-pub mod validator;
-
-pub use codegen::generate_schema_code;
-pub use types::{
-    EntityCategory, EntityType, ParentRelation, PrincipalExpansion, Relationship,
-    ResourceHierarchy, Schema, StorageStrategy,
+pub use heimdall_schema_gen::{
+    generate_code, generate_schema_code, validate_schema, EntityCategory, EntityType,
+    ParentRelation, PrincipalExpansion, Relationship, ResourceHierarchy, Schema,
+    SchemaValidator, StorageStrategy, ValidationError,
 };
-
-pub use validator::{validate_schema, ValidationError};
