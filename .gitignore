@@ -43,3 +43,5 @@ node_modules/
 
 target/
 test-results/
+# OMC state (local only)
+.omc/
