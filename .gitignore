@@ -45,3 +45,4 @@ target/
 test-results/
 # OMC state (local only)
 .omc/
+/docs
