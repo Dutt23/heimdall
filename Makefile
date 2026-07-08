@@ -262,3 +262,17 @@ wrk-massive: ## STRESS TEST - wrk on MASSIVE dataset (300K+ relationships, 100 c
 
 verify-massive: ## Verify massive dataset pair count correctness
 	python3 scripts/verify_massive.py
+
+# Full rebuild and rerun
+rebuild: ## Rebuild WASM + UI app (release mode) - no server
+	@echo "🔨 Rebuilding viewport-wasm..."
+	@cd packages/viewport-wasm && wasm-pack build --target web --release
+	@echo "\n🔨 Rebuilding UI app..."
+	@cd packages/ui-app && pnpm run build
+	@echo "\n✅ Rebuild complete! UI ready at packages/ui-app/dist"
+
+rebuild-dev: ## Rebuild WASM + start UI dev server (with hot reload)
+	@echo "🔨 Building viewport-wasm (dev mode)..."
+	@cd packages/viewport-wasm && wasm-pack build --target web
+	@echo "\n🚀 Starting UI dev server (http://localhost:3000)..."
+	@cd packages/ui-app && pnpm run dev

@@ -1,0 +1,18 @@
+[package]
+name = "heimdall-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Error handling
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Math/hashing for partition coordinates
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]

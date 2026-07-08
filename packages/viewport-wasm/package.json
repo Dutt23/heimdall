@@ -1,0 +1,14 @@
+{
+  "name": "@heimdall/viewport-wasm",
+  "version": "0.1.0",
+  "description": "WebAssembly module for viewport queries",
+  "main": "pkg/viewport_wasm.js",
+  "types": "pkg/viewport_wasm.d.ts",
+  "files": [
+    "pkg"
+  ],
+  "scripts": {
+    "build": "cargo build --target wasm32-unknown-unknown --release",
+    "build:wasm-pack": "RUSTFLAGS='' wasm-pack build --target web --release"
+  }
+}

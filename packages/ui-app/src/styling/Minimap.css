@@ -1,0 +1,91 @@
+/**
+ * Minimap Styling - Navigation minimap visualization
+ * Uses design system tokens from styles/tokens.css
+ */
+
+.minimap-container {
+  position: fixed;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  z-index: var(--z-fixed);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+}
+
+/* Position variants */
+.minimap-top-right {
+  top: 60px;
+  right: var(--spacing-lg);
+}
+
+.minimap-top-left {
+  top: 60px;
+  left: var(--spacing-lg);
+}
+
+.minimap-bottom-right {
+  bottom: 250px; /* Above zoom controls */
+  right: var(--spacing-lg);
+}
+
+.minimap-bottom-left {
+  bottom: var(--spacing-lg);
+  left: var(--spacing-lg);
+}
+
+/* Header with title and position selector */
+.minimap-header {
+  padding: var(--spacing-sm);
+  font-size: var(--font-size-label);
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.minimap-title {
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.5px;
+}
+
+.minimap-position-select {
+  font-size: var(--font-size-label);
+  background: transparent;
+  border: 1px solid var(--color-accent-primary);
+  color: var(--color-accent-primary);
+  padding: 2px var(--spacing-xs);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: all var(--duration-fast) var(--easing-ease-out);
+}
+
+.minimap-position-select:hover {
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-glow);
+}
+
+.minimap-position-select:focus {
+  outline: none;
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-glow);
+}
+
+/* Canvas rendering area */
+.minimap-canvas {
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+  display: block;
+  background: var(--color-bg-base);
+}
+
+.minimap-canvas:hover {
+  background: var(--color-bg-base);
+}

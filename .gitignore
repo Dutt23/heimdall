@@ -32,3 +32,17 @@ docker-compose.override.yml
 target/*/build/*/out/schema_types.rs
 
 internal/
+
+feature/
+
+#frontend
+node_modules/
+**/dist/
+
+/**/Claude.md
+
+target/
+test-results/
+# OMC state (local only)
+.omc/
+/docs

@@ -1,0 +1,50 @@
+.tag-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--radius-full);
+  border: 1px solid;
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: all var(--duration-fast) var(--easing-ease-out);
+}
+
+.tag-badge-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
+.tag-badge-compact {
+  padding: 3px 6px;
+  font-size: 10px;
+}
+
+.tag-badge-interactive {
+  cursor: pointer;
+}
+
+.tag-badge-interactive:hover {
+  filter: brightness(1.1);
+}
+
+.tag-badge-close {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0 -2px 0 2px;
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.7;
+  transition: opacity var(--duration-fast) var(--easing-ease-out);
+  display: flex;
+  align-items: center;
+}
+
+.tag-badge-close:hover {
+  opacity: 1;
+  color: var(--color-error);
+}

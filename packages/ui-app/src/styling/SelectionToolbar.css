@@ -1,0 +1,105 @@
+.selection-toolbar {
+  position: fixed;
+  bottom: var(--spacing-lg);
+  left: 50%;
+  transform: translateX(-50%);
+
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-md) var(--spacing-lg);
+
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-lg);
+
+  z-index: var(--z-fixed);
+  animation: slide-up var(--duration-normal) var(--easing-ease-out);
+  box-shadow: var(--shadow-lg);
+}
+
+.selection-count {
+  color: var(--color-accent-primary);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.toolbar-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 6px var(--spacing-md);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-label);
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all var(--duration-fast) var(--easing-ease-out);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.toolbar-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: var(--color-border);
+}
+
+.toolbar-btn:active {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.toolbar-btn.danger {
+  color: var(--color-error);
+  border-color: rgba(239, 68, 68, 0.2);
+}
+
+.toolbar-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+@keyframes slide-up {
+  from {
+    transform: translateX(-50%) translateY(var(--spacing-lg));
+    opacity: 0;
+  }
+  to {
+    transform: translateX(-50%) translateY(0);
+    opacity: 1;
+  }
+}
+
+/* Mobile: adjust toolbar for smaller screens */
+@media (max-width: 480px) {
+  .selection-toolbar {
+    bottom: 16px;
+    left: 16px;
+    right: 16px;
+    transform: none;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .selection-count {
+    width: 100%;
+    text-align: center;
+  }
+
+  .selection-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .toolbar-btn {
+    flex: 1;
+    justify-content: center;
+  }
+}

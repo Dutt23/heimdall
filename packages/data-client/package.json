@@ -1,0 +1,20 @@
+{
+  "name": "@heimdall/data-client",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@heimdall/api-contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^1.0.4",
+    "typescript": "^5.3.0",
+    "vitest": "^1.0.4"
+  }
+}
